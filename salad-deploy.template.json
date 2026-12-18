@@ -1,0 +1,42 @@
+{
+  "_notes": [
+    "Template only - do not deploy as-is.",
+    "Replace image with the pushed registry image (e.g. ghcr.io/<user>/vidu-salad-test:latest).",
+    "gpu_classes must be the live RTX 5090 class UUID from Salad's List GPU Classes API/Portal at deploy time - not guessed here.",
+    "HF_TOKEN and STATUS_TOKEN are set in the Portal/API at deploy time, never committed.",
+    "1 replica, high priority, US only. Kill the group after the test to stop billing.",
+    "TEST_MODE=microbluey (driver>=580, free>=17GiB) or efficient (driver>=572, free>=28.5GiB); preflight.py gates and IMDS-reallocates bad nodes.",
+    "Efficient Studio stage-2 needs 150-250GB disk for ~48-49GB weights download; see efficient-studio.md and BUILD-ROUTE.md."
+  ],
+  "autostart_policy": true,
+  "container": {
+    "environment_variables": {
+      "HF_TOKEN": "SET_AT_DEPLOY_TIME",
+      "PORT": "8080",
+      "STATUS_TOKEN": "SET_AT_DEPLOY_TIME",
+      "TEST_MODE": "microbluey",
+      "SALAD_IMDS_REALLOCATE": "1"
+    },
+    "image": "REPLACE_WITH_PUSHED_IMAGE",
+    "priority": "high",
+    "resources": {
+      "cpu": 8,
+      "gpu_classes": [
+        "REPLACE_WITH_RTX_5090_CLASS_UUID"
+      ],
+      "memory": 32768,
+      "storage_amount": 161061273600
+    }
+  },
+  "country_codes": [
+    "us"
+  ],
+  "name": "vidu-stage1-test",
+  "networking": {
+    "auth": true,
+    "port": 8080,
+    "protocol": "http"
+  },
+  "replicas": 1,
+  "restart_policy": "never"
+}
