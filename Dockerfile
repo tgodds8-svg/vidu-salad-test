@@ -8,7 +8,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PORT=8080
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates curl git python3 gcc libc6-dev python3-dev \
+      ca-certificates curl git python3 gcc libc6-dev python3-dev fontconfig fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 
 # uv on PATH (repo quick start: uv or conda; CPython 3.14 / torch 2.11+cu130
