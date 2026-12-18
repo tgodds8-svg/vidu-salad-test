@@ -1,1 +1,41 @@
-# vidu-salad-test
+# Vidu live-avatar streaming (stage 2, step 1)
+
+Streams Vidu S3 Avatar Mini from one Salad RTX 5090 to a phone browser. This is the
+streaming wrapper only: no TTS voice, no brain. You drive the avatar with an audio file
+or your mic, which is the right first test (does it stream and stay in sync?).
+
+## What is here
+- `stream/stream_server.py` - one port: client page `/`, websocket `/ws`, `/status`, `/health`.
+  Token auth, heartbeats (Salad gateway drops idle sockets at ~100 s), reconnect replaces the old session,
+  paced so it never runs more than `LEAD_CHUNKS` (default 1) ahead of real time.
+- `stream/engine_vidu.py` - the real model, resident in one process. Per 0.5 s audio chunk:
+  DAC+wav2vec conditioning -> backbone -> LightVAE decode -> JPEG. Warm-up at load so
+  the cold first chunks are paid before you connect.
+- `stream/engine_mock.py` - no-GPU stand-in. `python3 -m tests.test_mock` runs 25 checks.
+- `stream/client.html` - phone/desktop client. Plays video+audio on one clock, shows model time,
+  jitter, buffer, stalls, RTT, bandwidth, and speech->shown latency.
+- `Dockerfile`, `entrypoint.sh` (`MODE=live` default, `MODE=bench` = the old benchmark).
+
+## Wire format (for the later phone app)
+client -> server: binary PCM int16 24 kHz mono; JSON `ping`, `end_utterance`, `interrupt`, `stats`.
+server -> client: JSON `hello/state/pong/error`; binary chunk =
+`[u32 header_len][header json][0.5 s pcm][jpeg x12]` (13 frames on the first chunk).
+
+## Run it
+1. Push this folder to github.com/tgodds8-svg/vidu-salad-test (replace the old files). Actions builds the image.
+2. Deploy `salad-deploy.live.template.json`: fill image, RTX 5090 class UUID, HF_TOKEN, and a
+   long random STREAM_TOKEN (32+ chars). `networking.auth` is false on purpose (browsers can't send
+   Salad's API-key header on a websocket), so STREAM_TOKEN is the only gate.
+3. Wait for `/status` (header `X-Status-Token`) to show engine_state `ready` (weights download ~10 min, load 1-3 min).
+4. On the phone open `https://<gateway-url>/?token=<STREAM_TOKEN>`, Connect, pick an audio file, Send.
+5. Read `/status` -> `timing` for per-stage numbers, then kill the group.
+
+## What the first run must answer
+- `audio_cond_ms` + `backbone_ms` + `vae_ms` + `convert_ms` + `encode_wait_ms` vs 500 ms. The offline 363 ms figure
+  did NOT include audio conditioning or JPEG encode.
+- Downlink Mbps and stalls over the real gateway.
+- Speech -> shown latency on the client (target: under ~2 s before TTS is added).
+
+## Not verified
+`engine_vidu.py` has never run on a GPU. It follows the upstream live worker and the benchmark script
+line for line, but the first Salad run is its real test. Server, protocol, client and pacing are tested against the mock.

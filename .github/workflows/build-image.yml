@@ -1,3 +1,6 @@
+# Template: copy to .github/workflows/build-image.yml in wwtjd/vidu-salad-test
+# Builds the Salad stage-1 test image and pushes to GHCR. No secrets needed:
+# GITHUB_TOKEN is provided by Actions. Weights/tokens are NOT in the image.
 name: build-image
 on:
   push:
@@ -25,7 +28,8 @@ jobs:
           tags: |
             ghcr.io/${{ github.repository_owner }}/vidu-salad-test:latest
             ghcr.io/${{ github.repository_owner }}/vidu-salad-test:${{ github.sha }}
-      - name: Report image size
+      - name: Report image size (Salad cap is 35 GB compressed)
         run: |
           docker pull ghcr.io/${{ github.repository_owner }}/vidu-salad-test:latest
-          docker image inspect ghcr.io/${{ github.repository_owner }}/vidu-salad-test:latest --format 'size_bytes={{.Size}}'
+          docker image inspect ghcr.io/${{ github.repository_owner }}/vidu-salad-test:latest \
+            --format 'size_bytes={{.Size}}'

@@ -1,0 +1,43 @@
+{
+  "_notes": [
+    "Template only - do not deploy as-is.",
+    "Stage 2 live streaming: MODE=live serves the client page + websocket on 8080.",
+    "networking.auth is FALSE on purpose: browsers cannot send Salad's Salad-Api-Key header on a websocket. Our own STREAM_TOKEN is the only gate, so make it long and random (>=32 chars).",
+    "Open https://<gateway-url>/?token=<STREAM_TOKEN> on the phone.",
+    "Replace image, gpu_classes (live RTX 5090 class UUID), HF_TOKEN, STREAM_TOKEN at deploy time; never commit them.",
+    "1 replica, high priority, US only. Kill the group after the test to stop billing."
+  ],
+  "autostart_policy": true,
+  "container": {
+    "environment_variables": {
+      "HF_TOKEN": "SET_AT_DEPLOY_TIME",
+      "STREAM_TOKEN": "SET_AT_DEPLOY_TIME",
+      "STATUS_TOKEN": "SET_AT_DEPLOY_TIME",
+      "PORT": "8080",
+      "MODE": "live",
+      "TEST_MODE": "microbluey",
+      "SALAD_IMDS_REALLOCATE": "1"
+    },
+    "image": "REPLACE_WITH_PUSHED_IMAGE",
+    "priority": "high",
+    "resources": {
+      "cpu": 8,
+      "gpu_classes": [
+        "REPLACE_WITH_RTX_5090_CLASS_UUID"
+      ],
+      "memory": 32768,
+      "storage_amount": 161061273600
+    }
+  },
+  "country_codes": [
+    "us"
+  ],
+  "name": "vidu-stage2-live",
+  "networking": {
+    "auth": false,
+    "port": 8080,
+    "protocol": "http"
+  },
+  "replicas": 1,
+  "restart_policy": "never"
+}

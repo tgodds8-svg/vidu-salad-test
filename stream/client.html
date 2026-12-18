@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Avatar stream test</title>
+<style>
+  :root { --bg:#0f1117; --panel:#1a1d27; --line:#2a2f3d; --text:#e8eaf0; --mute:#8d93a5; --ok:#4fd1a1; --warn:#f2b84b; --bad:#ef6b6b; --accent:#7aa2ff; }
+  @media (prefers-color-scheme: light) { :root { --bg:#f4f5f8; --panel:#fff; --line:#dde0e8; --text:#1b1e27; --mute:#666c7e; --accent:#2f5bd6; } }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.4 system-ui,sans-serif; padding:12px 16px 40px; }
+  main { max-width:520px; margin:0 auto; display:grid; gap:12px; }
+  h1 { font-size:17px; margin:4px 0 0; }
+  .stage { position:relative; background:#000; border-radius:12px; overflow:hidden; aspect-ratio:384/672; max-height:68vh; margin:0 auto; width:100%; }
+  canvas { width:100%; height:100%; object-fit:contain; display:block; }
+  .overlay { position:absolute; inset:0; display:grid; place-items:center; color:#cfd3df; font-size:14px; text-align:center; padding:20px; pointer-events:none; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:12px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  button { font:inherit; padding:9px 14px; border-radius:9px; border:1px solid var(--line); background:var(--panel); color:var(--text); cursor:pointer; }
+  button.primary { background:var(--accent); color:#fff; border-color:transparent; }
+  button:disabled { opacity:.45; cursor:default; }
+  label { color:var(--mute); font-size:13px; }
+  input[type=range] { flex:1; min-width:120px; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:6px 14px; font-variant-numeric:tabular-nums; }
+  .grid span:nth-child(odd) { color:var(--mute); }
+  .pill { font-size:12px; padding:2px 8px; border-radius:99px; border:1px solid var(--line); color:var(--mute); }
+  .pill.ok { color:var(--ok); border-color:var(--ok); } .pill.bad { color:var(--bad); border-color:var(--bad); } .pill.warn { color:var(--warn); border-color:var(--warn); }
+  #log { font:12px/1.4 ui-monospace,monospace; color:var(--mute); max-height:120px; overflow:auto; white-space:pre-wrap; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Avatar stream test <span id="state" class="pill">disconnected</span></h1>
+  <div class="stage"><canvas id="cv" width="384" height="672"></canvas><div class="overlay" id="ov">Press Connect</div></div>
+
+  <div class="panel row">
+    <button id="connect" class="primary">Connect</button>
+    <button id="disconnect" disabled>Disconnect</button>
+    <button id="interrupt" disabled>Interrupt</button>
+  </div>
+
+  <div class="panel">
+    <div class="row" style="margin-bottom:8px"><strong>Drive the avatar</strong></div>
+    <div class="row">
+      <input type="file" id="file" accept="audio/*" style="max-width:100%">
+      <button id="sendfile" disabled>Send audio file</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button id="mic" disabled>Start mic (mirror test)</button>
+      <label>Use headphones: the avatar speaks what the mic hears.</label>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <label for="pre">Prebuffer</label><input type="range" id="pre" min="200" max="2000" step="100" value="500">
+      <span id="preV">500 ms</span>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="grid">
+      <span>Model time / chunk</span><span id="m_gen">–</span>
+      <span>Chunk arrival jitter</span><span id="m_jit">–</span>
+      <span>Buffer ahead</span><span id="m_buf">–</span>
+      <span>Stalls</span><span id="m_stall">0</span>
+      <span>Ping RTT</span><span id="m_rtt">–</span>
+      <span>Downlink</span><span id="m_bw">–</span>
+      <span>Speech → shown</span><span id="m_lat">–</span>
+      <span>Time to first frame</span><span id="m_ttff">–</span>
+    </div>
+  </div>
+  <div class="panel"><div id="log"></div></div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+const TOKEN = params.get('token') || '';
+const FPS = 24, RATE = 24000;
+let ws, ctx, cfg, T0 = null, frames = new Map(), lastDrawn = -1, maxFrame = -1, raf;
+let stalls = 0, arrivals = [], bytesWindow = [], rtt = null, genMs = [], connectAt = 0, firstFrameShown = false;
+let micStream, micNode, awaitSpeech = false, sentAt = 0, lastLat = null;
+
+const log = m => { const l = $('log'); l.textContent += new Date().toLocaleTimeString() + ' ' + m + '\n'; l.scrollTop = l.scrollHeight; };
+const setState = (t, c) => { const s = $('state'); s.textContent = t; s.className = 'pill ' + (c || ''); };
+$('pre').oninput = () => $('preV').textContent = $('pre').value + ' ms';
+
+function ui(connected) {
+  $('connect').disabled = connected; $('disconnect').disabled = !connected;
+  $('interrupt').disabled = !connected; $('sendfile').disabled = !connected; $('mic').disabled = !connected;
+}
+
+$('connect').onclick = () => {
+  ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
+  ctx.resume();
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(TOKEN)}`);
+  ws.binaryType = 'arraybuffer';
+  connectAt = performance.now(); firstFrameShown = false;
+  T0 = null; frames.clear(); lastDrawn = -1; maxFrame = -1; stalls = 0; arrivals = []; genMs = [];
+  setState('connecting', 'warn'); $('ov').textContent = 'Connecting…'; $('ov').style.display = '';
+  ws.onopen = () => { ui(true); log('socket open'); pingLoop(); statsLoop(); };
+  ws.onclose = e => { ui(false); setState('disconnected', e.code === 4000 ? 'warn' : 'bad'); log('closed ' + e.code); stopMic(); cancelAnimationFrame(raf); $('ov').textContent = 'Disconnected'; $('ov').style.display = ''; };
+  ws.onerror = () => log('socket error (wrong token?)');
+  ws.onmessage = ev => typeof ev.data === 'string' ? onJson(JSON.parse(ev.data)) : onChunk(ev.data);
+  raf = requestAnimationFrame(draw);
+};
+$('disconnect').onclick = () => ws && ws.close();
+$('interrupt').onclick = () => ws && ws.send(JSON.stringify({ type: 'interrupt' }));
+
+function onJson(m) {
+  if (m.type === 'hello') { cfg = m; setState('live', 'ok'); log(`hello: engine=${m.engine} ${m.width}x${m.height}`); $('cv').width = m.width; $('cv').height = m.height; $('ov').textContent = 'Waiting for first frame…'; }
+  else if (m.type === 'state') { setState(m.state, 'warn'); $('ov').textContent = 'Server: ' + m.state + (m.detail ? ' — ' + m.detail : ''); }
+  else if (m.type === 'pong') { rtt = performance.now() - m.t; $('m_rtt').textContent = rtt.toFixed(0) + ' ms'; }
+  else if (m.type === 'error') { log('SERVER ERROR: ' + m.message); setState('error', 'bad'); }
+}
+
+async function onChunk(buf) {
+  const now = performance.now();
+  const dv = new DataView(buf);
+  const hl = dv.getUint32(0, true);
+  const h = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, hl)));
+  let off = 4 + hl;
+  const audio = new Int16Array(buf.slice(off, off + h.audio_bytes)); off += h.audio_bytes;
+  arrivals.push(now); if (arrivals.length > 60) arrivals.shift();
+  bytesWindow.push([now, buf.byteLength]); while (bytesWindow.length && now - bytesWindow[0][0] > 4000) bytesWindow.shift();
+  genMs.push(h.timings.total_ms); if (genMs.length > 60) genMs.shift();
+
+  // schedule on the audio clock
+  const lead = $('pre').value / 1000;
+  if (T0 === null) T0 = ctx.currentTime + lead;
+  const aStart = T0 + h.audio_start_frame / FPS;
+  if (aStart < ctx.currentTime + 0.02) { const shift = ctx.currentTime + 0.05 - aStart; T0 += shift; stalls++; log(`stall: chunk ${h.seq} late, rebuffered ${(shift*1000).toFixed(0)} ms`); }
+  const f32 = new Float32Array(audio.length); for (let i = 0; i < audio.length; i++) f32[i] = audio[i] / 32768;
+  const ab = ctx.createBuffer(1, f32.length, RATE); ab.copyToChannel(f32, 0);
+  const src = ctx.createBufferSource(); src.buffer = ab; src.connect(ctx.destination);
+  src.start(T0 + h.audio_start_frame / FPS);
+
+  if (awaitSpeech && h.speech) {
+    awaitSpeech = false;
+    const shownAt = performance.now() + (T0 + h.audio_start_frame / FPS - ctx.currentTime) * 1000;
+    lastLat = shownAt - sentAt; $('m_lat').textContent = (lastLat / 1000).toFixed(2) + ' s';
+  }
+
+  const jobs = [];
+  for (let i = 0; i < h.n_frames; i++) {
+    const sz = h.frame_sizes[i];
+    const blob = new Blob([buf.slice(off, off + sz)], { type: 'image/jpeg' }); off += sz;
+    const gi = h.frame_start + i;
+    jobs.push(createImageBitmap(blob).then(bm => { frames.set(gi, bm); }));
+  }
+  maxFrame = Math.max(maxFrame, h.frame_start + h.n_frames - 1);
+  await Promise.all(jobs);
+  updateMetrics();
+}
+
+function draw() {
+  raf = requestAnimationFrame(draw);
+  if (T0 === null || !ctx) return;
+  const g = Math.floor((ctx.currentTime - T0) * FPS);
+  if (g < 0) return;
+  let use = -1;
+  for (let k = g; k > g - 6 && k >= 0; k--) if (frames.has(k)) { use = k; break; }
+  if (use >= 0 && use !== lastDrawn) {
+    $('cv').getContext('2d').drawImage(frames.get(use), 0, 0);
+    lastDrawn = use;
+    if (!firstFrameShown) { firstFrameShown = true; $('ov').style.display = 'none'; $('m_ttff').textContent = ((performance.now() - connectAt) / 1000).toFixed(1) + ' s'; }
+  }
+  for (const k of frames.keys()) if (k < g - 48) { frames.get(k).close?.(); frames.delete(k); }
+}
+
+function updateMetrics() {
+  if (genMs.length) { const s = [...genMs].sort((a, b) => a - b); $('m_gen').textContent = `${(s.reduce((a, b) => a + b) / s.length).toFixed(0)} avg / ${s[Math.floor(.95 * (s.length - 1))].toFixed(0)} p95 ms`; }
+  if (arrivals.length > 3) { const d = arrivals.slice(1).map((t, i) => t - arrivals[i]); const m = d.reduce((a, b) => a + b) / d.length; const sd = Math.sqrt(d.reduce((a, b) => a + (b - m) ** 2, 0) / d.length); $('m_jit').textContent = `${m.toFixed(0)} ms ± ${sd.toFixed(0)}`; }
+  if (T0 !== null) { const g = (ctx.currentTime - T0) * FPS; $('m_buf').textContent = Math.max(0, (maxFrame - g) / FPS * 1000).toFixed(0) + ' ms'; }
+  $('m_stall').textContent = stalls;
+  if (bytesWindow.length > 1) { const span = (bytesWindow.at(-1)[0] - bytesWindow[0][0]) / 1000; const b = bytesWindow.reduce((a, x) => a + x[1], 0); $('m_bw').textContent = (b * 8 / 1e6 / Math.max(span, .5)).toFixed(1) + ' Mbps'; }
+}
+setInterval(updateMetrics, 500);
+
+function pingLoop() { if (!ws || ws.readyState !== 1) return; ws.send(JSON.stringify({ type: 'ping', t: performance.now() })); setTimeout(pingLoop, 3000); }
+function statsLoop() {
+  if (!ws || ws.readyState !== 1) return;
+  const g = T0 === null ? 0 : (ctx.currentTime - T0) * FPS;
+  ws.send(JSON.stringify({ type: 'stats', stalls, rtt_ms: rtt, buffer_ms: T0 === null ? null : Math.round(Math.max(0, (maxFrame - g) / FPS * 1000)), speech_to_shown_ms: lastLat && Math.round(lastLat) }));
+  setTimeout(statsLoop, 2000);
+}
+
+// ---- driving audio ---------------------------------------------------------
+function toPcm24k(audioBuffer) {
+  const n = Math.ceil(audioBuffer.duration * RATE);
+  const off = new OfflineAudioContext(1, n, RATE);
+  const s = off.createBufferSource(); s.buffer = audioBuffer; s.connect(off.destination); s.start();
+  return off.startRendering().then(r => { const f = r.getChannelData(0); const o = new Int16Array(f.length); for (let i = 0; i < f.length; i++) o[i] = Math.max(-1, Math.min(1, f[i])) * 32767; return o; });
+}
+$('sendfile').onclick = async () => {
+  const f = $('file').files[0]; if (!f) { log('choose an audio file first'); return; }
+  const ab = await ctx.decodeAudioData(await f.arrayBuffer());
+  const pcm = await toPcm24k(ab);
+  log(`sending ${(pcm.length / RATE).toFixed(1)} s of audio`);
+  awaitSpeech = true; sentAt = performance.now();
+  // stream in 100 ms slices at real-time pace (what a streaming TTS would look like)
+  const slice = RATE / 10;
+  for (let i = 0; i < pcm.length && ws && ws.readyState === 1; i += slice) {
+    ws.send(pcm.slice(i, i + slice).buffer);
+    await new Promise(r => setTimeout(r, 100));
+  }
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'end_utterance' }));
+};
+
+async function startMic() {
+  micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  const src = ctx.createMediaStreamSource(micStream);
+  const proc = ctx.createScriptProcessor(4096, 1, 1);
+  const ratio = ctx.sampleRate / RATE;
+  proc.onaudioprocess = e => {
+    if (!ws || ws.readyState !== 1) return;
+    const inp = e.inputBuffer.getChannelData(0);
+    const n = Math.floor(inp.length / ratio); const out = new Int16Array(n);
+    for (let k = 0; k < n; k++) { const p = k * ratio, i = Math.floor(p), fr = p - i; const a = inp[i], b = inp[Math.min(i + 1, inp.length - 1)]; out[k] = Math.max(-1, Math.min(1, a + (b - a) * fr)) * 32767; }
+    if (!awaitSpeech && lastLat === null) { awaitSpeech = true; sentAt = performance.now(); }
+    ws.send(out.buffer);
+  };
+  const mute = ctx.createGain(); mute.gain.value = 0;
+  src.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
+  micNode = { src, proc }; $('mic').textContent = 'Stop mic';
+}
+function stopMic() { if (micNode) { micNode.src.disconnect(); micNode.proc.disconnect(); micNode = null; } if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; } $('mic').textContent = 'Start mic (mirror test)'; if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'end_utterance' })); }
+$('mic').onclick = () => micNode ? stopMic() : startMic().catch(e => log('mic error: ' + e.message));
+</script>
+</body>
+</html>
