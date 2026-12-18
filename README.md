@@ -21,7 +21,17 @@ client -> server: binary PCM int16 24 kHz mono; JSON `ping`, `end_utterance`, `i
 server -> client: JSON `hello/state/pong/error`; binary chunk =
 `[u32 header_len][header json][0.5 s pcm][jpeg x12]` (13 frames on the first chunk).
 
-## Run it
+## Run it (hands-off)
+```
+export SALAD_API_KEY=...   HF_TOKEN=...
+./tools/deploy_live.sh
+```
+It creates the group (RTX 5090, US, high priority), waits for the model, prints the phone URL with a
+fresh random token, and deletes the group on Ctrl-C or after `MAX_MINUTES` (default 45). Salad's $0.70/hr
+and your prepaid balance with auto-recharge off are the hard cap if the terminal dies.
+`DRY_RUN=1` prints the request body (secrets redacted) without calling Salad.
+
+## Run it (manual)
 1. Push this folder to github.com/tgodds8-svg/vidu-salad-test (replace the old files). Actions builds the image.
 2. Deploy `salad-deploy.live.template.json`: fill image, RTX 5090 class UUID, HF_TOKEN, and a
    long random STREAM_TOKEN (32+ chars). `networking.auth` is false on purpose (browsers can't send
