@@ -50,6 +50,7 @@ PORT = int(os.environ.get("PORT", "8080"))
 JPEG_QUALITY = int(os.environ.get("JPEG_QUALITY", "80"))
 LEAD_CHUNKS = float(os.environ.get("LEAD_CHUNKS", "1"))
 MAX_AUDIO_BUFFER = CHUNK_BYTES * 2 * 60  # 60 s
+IDLE_SHUTDOWN_MIN = float(os.environ.get("IDLE_SHUTDOWN_MIN", "30"))  # 0 disables
 PARTIAL_WAIT_S = 0.15
 CLIENT_HTML = Path(__file__).with_name("client.html")
 
@@ -225,6 +226,25 @@ class Session:
         self.loop.call_soon_threadsafe(self.out.put_nowait, None)
 
 
+def touch(app: web.Application):
+    app["last_active"] = time.monotonic()
+
+
+def idle_expired(app: web.Application, now: float | None = None) -> bool:
+    """True when the model is loaded, nobody is connected, and it has been idle too long."""
+    if IDLE_SHUTDOWN_MIN <= 0 or app["engine_state"]["state"] != "ready" or app.get("session") is not None:
+        return False
+    return (now if now is not None else time.monotonic()) - app["last_active"] > IDLE_SHUTDOWN_MIN * 60
+
+
+def clean_history(messages) -> list[dict]:
+    out = []
+    for m in (messages or [])[-40:]:
+        if isinstance(m, dict) and m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str) and m["content"].strip():
+            out.append({"role": m["role"], "content": m["content"][:4000]})
+    return out
+
+
 async def ws_handler(request: web.Request) -> web.StreamResponse:
     if not token_ok(request.query.get("token")):
         return web.json_response({"error": "bad token"}, status=401)
@@ -250,10 +270,13 @@ async def ws_handler(request: web.Request) -> web.StreamResponse:
     eng = app["engine"]
     session = Session(app, ws)
     app["session"] = session
+    touch(app)
     await ws.send_json({"type": "hello", "engine": eng.name, "fps": FPS, "width": eng.width,
                         "height": eng.height, "chunk_seconds": CHUNK_SECONDS,
                         "input_rate": 24000, "body_frames": BODY_FRAMES,
-                        "conversation": app["conversation"].capabilities()})
+                        "conversation": app["conversation"].capabilities(),
+                        "state": app["conversation"].state(),
+                        "history_len": len(app["conversation"].history)})
     session.start()
     send_task = asyncio.create_task(session.sender())
     try:
@@ -273,6 +296,16 @@ async def ws_handler(request: web.Request) -> web.StreamResponse:
                 elif kind == "interrupt":
                     app["conversation"].cancel()
                     session.interrupt()
+                elif kind == "history":
+                    conv = app["conversation"]
+                    if not conv.history:  # only restore into an empty server (e.g. after a node swap)
+                        conv.history = clean_history(data.get("messages"))
+                        await ws.send_json({"type": "history", "restored": len(conv.history)})
+                elif kind == "config":
+                    err = app["conversation"].configure(data)
+                    if err:
+                        await ws.send_json({"type": "error", "message": err})
+                    await ws.send_json({"type": "config", "state": app["conversation"].state()})
                 elif kind in ("say", "speak"):
                     text = str(data.get("text", "")).strip()[:2000]
                     if text:
@@ -282,6 +315,7 @@ async def ws_handler(request: web.Request) -> web.StreamResponse:
                 elif kind == "stats":
                     app["stats"].client = {k: v for k, v in data.items() if k != "type"}
     finally:
+        touch(app)
         app["conversation"].cancel()
         session.close()
         send_task.cancel()
@@ -304,6 +338,8 @@ async def status(request: web.Request):
     return web.json_response({"engine": request.app["engine"].name,
                               "engine_state": request.app["engine_state"],
                               "session_active": request.app.get("session") is not None,
+                              "idle_shutdown_min": IDLE_SHUTDOWN_MIN,
+                              "idle_for_s": round(time.monotonic() - request.app["last_active"]),
                               "conversation": request.app["conversation"].capabilities(),
                               "timing": request.app["stats"].summary()})
 
@@ -315,6 +351,7 @@ def make_app(engine: Engine) -> web.Application:
     app["stats"] = Stats()
     app["jpeg_pool"] = ThreadPoolExecutor(max_workers=3, thread_name_prefix="jpeg")
     app["session"] = None
+    app["last_active"] = time.monotonic()
     app["conversation"] = Conversation.from_env()
     app.add_routes([web.get("/health", health), web.get("/", index),
                     web.get("/status", status), web.get("/ws", ws_handler)])
@@ -332,6 +369,20 @@ def make_app(engine: Engine) -> web.Application:
         threading.Thread(target=work, name="engine-load", daemon=True).start()
 
     app.on_startup.append(load_engine)
+
+    async def idle_watchdog(app):
+        async def loop():
+            while True:
+                await asyncio.sleep(30)
+                if app["engine_state"]["state"] != "ready":
+                    touch(app)  # loading time never counts as idle
+                elif idle_expired(app):
+                    print(f"[stream] idle for {IDLE_SHUTDOWN_MIN:g} min with nobody connected; shutting down to stop billing", flush=True)
+                    import signal
+                    os.kill(os.getpid(), signal.SIGTERM)
+                    return
+        app["watchdog"] = asyncio.create_task(loop())
+    app.on_startup.append(idle_watchdog)
 
     async def close_conversation(app):
         await app["conversation"].close()

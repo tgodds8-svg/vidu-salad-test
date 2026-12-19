@@ -11,6 +11,9 @@ MODE="${MODE:-live}"
 mkdir -p "$VIDU_S3_ROOT"
 cd /opt/vidu-s3-single-gpu-nvfp4 || exit 1
 
+# Keep the container up briefly after a failure so /status can be read, then exit (stops billing).
+hold() { sleep "${FAIL_HOLD_SEC:-900}"; exit 1; }
+
 state() { # state <stage> <detail>
   python3 - "$1" "$2" <<'PY'
 import json, os, sys, time
@@ -35,7 +38,7 @@ state "starting" "mode=$MODE; status server up on port ${PORT:-8080}"
 
 if ! python3 /opt/preflight.py; then
   state "preflight-failed" "node failed driver/VRAM gate for TEST_MODE=${TEST_MODE:-microbluey}; reallocation requested if enabled - if instance does not move, kill group and redeploy"
-  sleep infinity
+  hold
 fi
 state "preflight-passed" "driver/VRAM gate ok"
 
@@ -47,23 +50,23 @@ fi
 
 if [ ! -x "$VIDU_S3_ROOT/venv/bin/python" ]; then
   state "setup" "running scripts/setup_env.sh"
-  bash scripts/setup_env.sh || { state "failed" "setup_env.sh failed"; sleep infinity; }
+  bash scripts/setup_env.sh || { state "failed" "setup_env.sh failed"; hold; }
 fi
 PY="$VIDU_S3_ROOT/venv/bin/python"
 CACHE="$VIDU_S3_ROOT/quant_cache"
 
 if [ -z "${HF_TOKEN:-}" ]; then
   state "blocked" "HF_TOKEN not set - weights download needs a Hugging Face read token with Gemma terms accepted"
-  sleep infinity
+  hold
 fi
 state "download" "downloading Avatar Mini weights (skip refiner)"
 "$PY" scripts/download_avatar_mini.py --root "$VIDU_S3_ROOT" --skip-refiner \
-  || { state "failed" "download_avatar_mini.py failed"; sleep infinity; }
+  || { state "failed" "download_avatar_mini.py failed"; hold; }
 
 if [ "$MODE" = "live" ]; then
   state "stream-deps" "installing aiohttp + pillow into the model venv"
   "$PY" -m pip --isolated --disable-pip-version-check install --no-user -q aiohttp pillow \
-    || { state "failed" "pip install aiohttp pillow failed"; sleep infinity; }
+    || { state "failed" "pip install aiohttp pillow failed"; hold; }
   if [ "${TTS_PROVIDER:-}" = "kokoro" ]; then
     state "kokoro" "installing + pre-fetching local Kokoro voice (best effort)"
     export HF_HOME="${HF_HOME:-$VIDU_S3_ROOT/cache/huggingface}"
@@ -73,7 +76,7 @@ if [ "$MODE" = "live" ]; then
   fi
   if [ -z "${STREAM_TOKEN:-${STATUS_TOKEN:-}}" ]; then
     state "blocked" "STREAM_TOKEN not set - refusing to open the websocket to the internet without a token"
-    sleep infinity
+    hold
   fi
   state "live" "handing port ${PORT:-8080} to the stream server; engine loads next (see /status engine_state)"
   kill "$STATUS_PID" 2>/dev/null; wait "$STATUS_PID" 2>/dev/null
@@ -87,12 +90,12 @@ state "cold-run" "official example, 384, nvfp4, cold cache"
 "$PY" scripts/run_avatar_mini.py --resolution 384 --duration "${DURATION:-30}" --seed 0 \
   --quant-backend nvfp4 --skip-refiner --quant-cache-dir "$CACHE" \
   --out-dir "$VIDU_S3_ROOT/outputs/cold" \
-  || { state "failed" "cold run failed"; sleep infinity; }
+  || { state "failed" "cold run failed"; hold; }
 state "warm-run" "official example, 384, nvfp4, warm cache"
 "$PY" scripts/run_avatar_mini.py --resolution 384 --duration "${DURATION:-30}" --seed 0 \
   --quant-backend nvfp4 --skip-refiner --quant-cache-dir "$CACHE" \
   --out-dir "$VIDU_S3_ROOT/outputs/warm" \
-  || { state "failed" "warm run failed"; sleep infinity; }
+  || { state "failed" "warm run failed"; hold; }
 python3 - "$VIDU_S3_ROOT/outputs/warm/benchmark.json" <<'PY' || true
 import json, os, sys
 bench = json.load(open(sys.argv[1]))
@@ -102,4 +105,4 @@ cur["benchmark"] = bench
 json.dump(cur, open(path, "w"), indent=2)
 PY
 state "done" "cold+warm runs finished - see /status benchmark; kill the group to stop billing"
-sleep infinity
+hold

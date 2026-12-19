@@ -118,11 +118,13 @@ class OpenAITTS:
     def __init__(self, base_url, api_key, model, voice):
         self.base_url, self.api_key, self.model, self.voice = base_url.rstrip("/"), api_key, model, voice
 
-    async def synth(self, http: aiohttp.ClientSession, text: str):
+    async def synth(self, http: aiohttp.ClientSession, text: str, voice=None, speed=None):
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
-        body = {"model": self.model, "voice": self.voice, "input": text, "response_format": "pcm"}
+        body = {"model": self.model, "voice": voice or self.voice, "input": text, "response_format": "pcm"}
+        if speed and abs(speed - 1.0) > 0.01:
+            body["speed"] = speed
         async with http.post(f"{self.base_url}/audio/speech", json=body, headers=headers) as r:
             if r.status != 200:
                 raise RuntimeError(f"tts HTTP {r.status}: {(await r.text())[:200]}")
@@ -144,18 +146,32 @@ class KokoroTTS:
         from kokoro import KPipeline
         self.pipe = KPipeline(lang_code="a")
 
-    def _run(self, text):
+    def _run(self, text, voice=None, speed=None):
         if self.pipe is None:
             self._load()
         out = []
-        for _, _, audio in self.pipe(text, voice=self.voice):
+        for _, _, audio in self.pipe(text, voice=voice or self.voice, speed=speed or 1.0):
             arr = audio.detach().cpu().numpy() if hasattr(audio, "detach") else np.asarray(audio)
             out.append((np.clip(arr, -1, 1) * 32767).astype("<i2").tobytes())
         return b"".join(out)
 
-    async def synth(self, http, text):
+    async def synth(self, http, text, voice=None, speed=None):
         async with self.lock:
-            yield await asyncio.get_running_loop().run_in_executor(None, self._run, text)
+            yield await asyncio.get_running_loop().run_in_executor(None, self._run, text, voice, speed)
+
+
+KOKORO_VOICES = ["af_heart", "af_bella", "af_nicole", "af_sarah", "af_sky", "af_aoede", "af_kore", "af_nova",
+                 "af_river", "af_jessica", "af_alloy", "am_adam", "am_michael", "am_eric", "am_liam", "am_onyx", "am_puck"]
+OPENAI_VOICES = ["alloy", "ash", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer"]
+
+
+def voice_list(tts) -> list[str]:
+    extra = [v.strip() for v in os.environ.get("TTS_VOICES", "").split(",") if v.strip()]
+    base = KOKORO_VOICES if isinstance(tts, KokoroTTS) else OPENAI_VOICES if tts is not None else []
+    out = list(dict.fromkeys(extra + base))
+    if tts is not None and tts.voice not in out:
+        out.insert(0, tts.voice)
+    return out
 
 
 def make_tts():
@@ -174,6 +190,10 @@ class Conversation:
 
     def __init__(self, brain: Brain | None = None, tts=None):
         self.brain, self.tts = brain, tts
+        self.voice: str | None = None       # runtime override for the default provider
+        self.speed = 1.0
+        self.custom: OpenAITTS | None = None  # user-supplied OpenAI-compatible endpoint
+        self.use_custom = False
         self.history: list[dict] = []
         self.task: asyncio.Task | None = None
         self.http: aiohttp.ClientSession | None = None
@@ -183,7 +203,56 @@ class Conversation:
         return cls(Brain.from_env(), make_tts())
 
     def capabilities(self) -> dict:
-        return {"brain": self.brain is not None, "tts": self.tts is not None}
+        return {"brain": self.brain is not None, "tts": self.active_tts() is not None}
+
+    def active_tts(self):
+        return self.custom if (self.use_custom and self.custom) else self.tts
+
+    def state(self) -> dict:
+        """Everything the client's voice/persona panel needs (never includes API keys)."""
+        kind = "custom" if (self.use_custom and self.custom) else (
+            "kokoro" if isinstance(self.tts, KokoroTTS) else "openai" if self.tts else None)
+        models = [m.strip() for m in os.environ.get("BRAIN_MODELS", "").split(",") if m.strip()]
+        if self.brain and self.brain.model not in models:
+            models.insert(0, self.brain.model)
+        return {"provider": kind, "default_provider": "kokoro" if isinstance(self.tts, KokoroTTS) else "openai" if self.tts else None,
+                "voices": voice_list(self.tts), "voice": self.voice or (self.tts.voice if self.tts else None),
+                "speed": self.speed, "persona": self.brain.system if self.brain else "",
+                "model": self.brain.model if self.brain else None, "models": models,
+                "custom": ({"base_url": self.custom.base_url, "model": self.custom.model, "voice": self.custom.voice,
+                            "has_key": bool(self.custom.api_key)} if self.custom else None),
+                "capabilities": self.capabilities()}
+
+    def configure(self, cfg: dict) -> str | None:
+        """Apply client settings. Returns an error string or None."""
+        if "speed" in cfg:
+            try:
+                self.speed = min(2.0, max(0.5, float(cfg["speed"])))
+            except (TypeError, ValueError):
+                return "speed must be a number between 0.5 and 2"
+        if cfg.get("voice"):
+            self.voice = str(cfg["voice"])[:60]
+        if self.brain:
+            if isinstance(cfg.get("persona"), str) and cfg["persona"].strip():
+                self.brain.system = cfg["persona"].strip()[:6000]
+            if cfg.get("model"):
+                self.brain.model = str(cfg["model"])[:80]
+        if "custom" in cfg:
+            c = cfg["custom"]
+            if not c:
+                self.custom = None
+            else:
+                url = str(c.get("base_url", "")).strip()
+                if not re.match(r"^https?://[^\s]+$", url):
+                    return "custom endpoint needs an http(s) base URL"
+                prev = self.custom
+                key = c.get("api_key") or (prev.api_key if prev and prev.base_url.rstrip("/") == url.rstrip("/") else "")
+                self.custom = OpenAITTS(url, key, str(c.get("model") or "tts-1")[:80], str(c.get("voice") or "alloy")[:60])
+        if "use_custom" in cfg:
+            if cfg["use_custom"] and not self.custom:
+                return "set a custom endpoint first"
+            self.use_custom = bool(cfg["use_custom"])
+        return None
 
     def cancel(self):
         if self.task and not self.task.done():
@@ -202,9 +271,11 @@ class Conversation:
         reply_parts: list[str] = []
         producer = None
         try:
-            if self.tts is None:
-                await ws.send_json({"type": "error", "message": "no TTS configured (set TTS_PROVIDER or TTS_BASE_URL)"})
+            tts = self.active_tts()
+            if tts is None:
+                await ws.send_json({"type": "error", "message": "no TTS configured (set TTS_PROVIDER or TTS_BASE_URL, or add a custom endpoint)"})
                 return
+            voice = None if (self.use_custom and self.custom) else self.voice
             if speak_only:
                 await ws.send_json({"type": "transcript", "role": "assistant", "text": text, "final": True})
                 queue.put_nowait(text)
@@ -225,7 +296,7 @@ class Conversation:
                 spoken = clean_for_speech(piece)
                 if not spoken:
                     continue
-                async for pcm in self.tts.synth(self.http, spoken):
+                async for pcm in tts.synth(self.http, spoken, voice=voice, speed=self.speed):
                     session.push_audio(pcm)
                     if first_audio:
                         first_audio = False
@@ -234,6 +305,7 @@ class Conversation:
             if producer:
                 await producer
                 self.history.append({"role": "assistant", "content": "".join(reply_parts)})
+            await ws.send_json({"type": "turn_end", "brain": producer is not None})
         except asyncio.CancelledError:
             if reply_parts:  # keep what was said so far, marked as interrupted
                 self.history.append({"role": "assistant", "content": "".join(reply_parts) + " [interrupted]"})

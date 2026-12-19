@@ -9,7 +9,7 @@ import struct
 import sys
 import time
 
-BRAIN_PORT, TTS_PORT, PORT = 18781, 18782, 18783
+BRAIN_PORT, TTS_PORT, PORT, TTS2_PORT = 18781, 18782, 18783, 18784
 os.environ.update(STREAM_TOKEN="tok", ENGINE="mock", MOCK_STEP_MS="60", HOST="127.0.0.1",
                   BRAIN_BASE_URL=f"http://127.0.0.1:{BRAIN_PORT}/v1", BRAIN_API_KEY="brainkey",
                   BRAIN_MODEL="fake-model", BRAIN_SYSTEM="You are a test persona.",
@@ -23,7 +23,7 @@ from stream import stream_server as S
 from stream.conversation import SentenceSplitter, clean_for_speech
 from stream.engine_mock import MockEngine
 
-fails, seen = [], {"brain": [], "tts": []}
+fails, seen = [], {"brain": [], "tts": [], "tts2": []}
 
 
 def check(name, cond, detail=""):
@@ -67,6 +67,13 @@ async def speech(request):
     return web.Response(body=pcm, content_type="audio/pcm")
 
 
+async def speech2(request):
+    body = await request.json()
+    seen["tts2"].append({"auth": request.headers.get("Authorization"), "body": body})
+    t = np.arange(24000) / 24000
+    return web.Response(body=(np.sin(2 * np.pi * 300 * t) * 0.5 * 32767).astype("<i2").tobytes())
+
+
 def parse(blob):
     hl = struct.unpack("<I", blob[:4])[0]
     h = json.loads(blob[4:4 + hl])
@@ -76,7 +83,8 @@ def parse(blob):
 async def main():
     runners = []
     for port, routes in ((BRAIN_PORT, [web.post("/v1/chat/completions", chat)]),
-                         (TTS_PORT, [web.post("/v1/audio/speech", speech)])):
+                         (TTS_PORT, [web.post("/v1/audio/speech", speech)]),
+                         (TTS2_PORT, [web.post("/v2/audio/speech", speech2)])):
         a = web.Application(); a.add_routes(routes)
         r = web.AppRunner(a); await r.setup(); await web.TCPSite(r, "127.0.0.1", port).start(); runners.append(r)
     app = S.make_app(MockEngine(height=96, width=64))
@@ -134,6 +142,47 @@ async def main():
         await ws.send_str(json.dumps({"type": "speak", "text": "Exactly this sentence."}))
         await pump(3.0)
         check("speak bypasses the brain", len(seen["brain"]) == n_brain and seen["tts"][-1]["body"]["input"] == "Exactly this sentence.")
+
+
+        # ---- runtime voice / persona / custom endpoint ----
+        st0 = hello["state"]
+        check("state lists voices, persona, model; no secrets", st0["voices"] and st0["voice"] == "v1" and st0["persona"] == "You are a test persona."
+              and st0["model"] == "fake-model" and "brainkey" not in json.dumps(st0), st0)
+
+        async def cfg(**kw):
+            events.clear()
+            await ws.send_str(json.dumps({"type": "config", **kw}))
+            await pump(0.6)
+            return next((e for e in events if e["type"] == "config"), None), [e for e in events if e["type"] == "error"]
+
+        r, e = await cfg(voice="v2", speed=1.25)
+        check("config echoes new voice/speed", r and r["state"]["voice"] == "v2" and r["state"]["speed"] == 1.25 and not e, (r, e))
+        await ws.send_str(json.dumps({"type": "speak", "text": "Voice check."}))
+        await pump(2.0)
+        last = seen["tts"][-1]["body"]
+        check("tts used switched voice and speed", last["voice"] == "v2" and last["speed"] == 1.25, last)
+
+        r, e = await cfg(persona="You are a pirate.", model="other-model")
+        await ws.send_str(json.dumps({"type": "say", "text": "ahoy"}))
+        await pump(4.0)
+        b = seen["brain"][-1]["body"]
+        check("persona and model switched live", b["model"] == "other-model" and b["messages"][0]["content"] == "You are a pirate.", b["messages"][0])
+
+        r, e = await cfg(custom={"base_url": f"http://127.0.0.1:{TTS2_PORT}/v2", "api_key": "ttskey", "model": "m2", "voice": "cv"}, use_custom=True)
+        check("custom endpoint accepted, key not echoed", r and r["state"]["provider"] == "custom" and r["state"]["custom"]["has_key"] and "ttskey" not in json.dumps(r), r)
+        await ws.send_str(json.dumps({"type": "speak", "text": "Custom voice."}))
+        await pump(2.5)
+        c = seen["tts2"][-1] if seen["tts2"] else None
+        check("custom endpoint received request with its key/model/voice",
+              c and c["auth"] == "Bearer ttskey" and c["body"]["model"] == "m2" and c["body"]["voice"] == "cv" and c["body"]["input"] == "Custom voice.", c)
+
+        r, e = await cfg(custom={"base_url": "not a url"})
+        check("bad custom URL rejected", bool(e), e)
+        r, e = await cfg(use_custom=False)
+        n2 = len(seen["tts2"]); n1 = len(seen["tts"])
+        await ws.send_str(json.dumps({"type": "speak", "text": "Back to built-in."}))
+        await pump(2.0)
+        check("switching back uses built-in provider again", len(seen["tts"]) == n1 + 1 and len(seen["tts2"]) == n2, (len(seen["tts"]) - n1, len(seen["tts2"]) - n2))
 
         # interrupt mid-reply
         n_tts = len(seen["tts"])

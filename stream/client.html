@@ -3,6 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0f1117">
 <title>Avatar stream test</title>
 <style>
   :root { --bg:#0f1117; --panel:#1a1d27; --line:#2a2f3d; --text:#e8eaf0; --mute:#8d93a5; --ok:#4fd1a1; --warn:#f2b84b; --bad:#ef6b6b; --accent:#7aa2ff; }
@@ -25,6 +28,17 @@
   .grid span:nth-child(odd) { color:var(--mute); }
   .pill { font-size:12px; padding:2px 8px; border-radius:99px; border:1px solid var(--line); color:var(--mute); }
   .pill.ok { color:var(--ok); border-color:var(--ok); } .pill.bad { color:var(--bad); border-color:var(--bad); } .pill.warn { color:var(--warn); border-color:var(--warn); }
+  input[type=text],input[type=password],select { padding:8px;border-radius:9px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit;min-width:0; }
+  summary { cursor:pointer; }
+  #exitFull { display:none; }
+  body.immersive { padding:0; overflow:hidden; }
+  body.immersive h1, body.immersive .panel:not(#talkPanel), body.immersive details { display:none; }
+  body.immersive main { max-width:none; gap:0; }
+  body.immersive .stage { position:fixed; inset:0; max-height:none; aspect-ratio:auto; border-radius:0; z-index:0; }
+  body.immersive #talkPanel { position:fixed; left:0; right:0; bottom:0; z-index:5; border-radius:14px 14px 0 0; background:rgba(15,17,23,.72); backdrop-filter:blur(8px); padding-bottom:calc(12px + env(safe-area-inset-bottom)); }
+  body.immersive #talkPanel { --text:#e8eaf0; --mute:#aab0c0; --panel:#1a1d27; --bg:#0f1117; --line:#3a4052; color:#e8eaf0; }
+  body.immersive #chat { max-height:90px; }
+  body.immersive #exitFull { display:inline-block; }
   #log { font:12px/1.4 ui-monospace,monospace; color:var(--mute); max-height:120px; overflow:auto; white-space:pre-wrap; }
 </style>
 </head>
@@ -37,6 +51,7 @@
     <button id="connect" class="primary">Connect</button>
     <button id="disconnect" disabled>Disconnect</button>
     <button id="interrupt" disabled>Interrupt</button>
+    <button id="immersive">Full screen</button>
   </div>
 
   <div class="panel">
@@ -55,15 +70,47 @@
     </div>
   </div>
 
-  <div class="panel">
+  <div class="panel" id="talkPanel">
     <div class="row" style="margin-bottom:8px"><strong>Talk to her</strong> <span id="caps" class="pill">not connected</span></div>
     <div id="chat" style="max-height:150px;overflow:auto;margin-bottom:8px;font-size:14px"></div>
     <div class="row">
       <input id="txt" type="text" placeholder="Type a message…" style="flex:1;min-width:140px;padding:9px;border-radius:9px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit" disabled>
       <button id="say" disabled>Send</button>
+      <button id="listen" disabled title="Uses your browser's speech recognition">🎤 Talk</button>
       <button id="speak" disabled title="Skip the brain: she says exactly this">Speak exactly</button>
+      <button id="exitFull">Exit</button>
     </div>
   </div>
+
+  <details class="panel" id="cfgbox">
+    <summary><strong>Voice &amp; persona</strong> <span id="provider" class="pill">–</span></summary>
+    <div class="row" style="margin-top:10px">
+      <label for="presetSel">Preset</label>
+      <select id="presetSel" style="flex:1"><option value="">(none)</option></select>
+      <button id="presetSave">Save as…</button><button id="presetDel">Delete</button>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <label for="voiceSel">Voice</label><select id="voiceSel" style="flex:1"></select>
+      <input id="voiceOther" type="text" placeholder="voice id" style="display:none;width:120px">
+      <button id="testVoice">Test</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <label for="speed">Speed</label><input type="range" id="speed" min="0.6" max="1.6" step="0.05" value="1"><span id="speedV">1.0×</span>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <label for="useCustom">Voice source</label>
+      <select id="useCustom" style="flex:1"><option value="0">Built-in on the server</option><option value="1">Custom endpoint</option></select>
+    </div>
+    <div id="customBox" style="display:none;margin-top:8px;display:none;gap:6px;flex-direction:column">
+      <input id="cBase" type="text" placeholder="Base URL, e.g. https://host/v1 (OpenAI-compatible /audio/speech)">
+      <input id="cKey" type="password" placeholder="API key (kept on the server only for this session; never saved here)">
+      <div class="row"><input id="cModel" type="text" placeholder="model (tts-1)" style="flex:1"><input id="cVoice" type="text" placeholder="voice (alloy)" style="flex:1"></div>
+    </div>
+    <div class="row" style="margin-top:8px"><label for="modelSel">Brain model</label><select id="modelSel" style="flex:1"></select></div>
+    <label for="persona" style="display:block;margin-top:8px">Persona / system prompt</label>
+    <textarea id="persona" rows="5" style="width:100%;margin-top:4px;padding:9px;border-radius:9px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit"></textarea>
+    <div class="row" style="margin-top:8px"><button id="applyCfg" class="primary">Apply</button><span id="cfgMsg" class="pill">–</span></div>
+  </details>
 
   <div class="panel">
     <div class="grid">
@@ -99,28 +146,55 @@ function ui(connected) {
   $('interrupt').disabled = !connected; $('sendfile').disabled = !connected; $('mic').disabled = !connected;
 }
 
+let wantConnected = false, retry = 0, gen = 0, retryTimer = null, wakeLock = null;
 $('connect').onclick = () => {
+  wantConnected = true; retry = 0;
   ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
   ctx.resume();
+  openSocket();
+};
+function openSocket() {
+  clearTimeout(retryTimer); const myGen = ++gen;
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   ws = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(TOKEN)}`);
   ws.binaryType = 'arraybuffer';
   connectAt = performance.now(); firstFrameShown = false;
-  T0 = null; frames.clear(); lastDrawn = -1; maxFrame = -1; stalls = 0; arrivals = []; genMs = [];
+  T0 = null; frames.clear(); lastDrawn = -1; maxFrame = -1; stalls = 0; arrivals = []; genMs = []; speakingUntil = 0;
   setState('connecting', 'warn'); $('ov').textContent = 'Connecting…'; $('ov').style.display = '';
-  ws.onopen = () => { ui(true); log('socket open'); pingLoop(); statsLoop(); };
-  ws.onclose = e => { ui(false); setCaps({}); $('caps').textContent = 'not connected'; setState('disconnected', e.code === 4000 ? 'warn' : 'bad'); log('closed ' + e.code); stopMic(); cancelAnimationFrame(raf); $('ov').textContent = 'Disconnected'; $('ov').style.display = ''; };
+  ws.onopen = () => { ui(true); retry = 0; log('socket open'); pingLoop(myGen); statsLoop(myGen); getWake(); };
+  ws.onclose = e => {
+    if (myGen !== gen) return;
+    ui(false); setCaps({}); $('caps').textContent = 'not connected'; log('closed ' + e.code);
+    stopMic(); stopListen(); cancelAnimationFrame(raf); releaseWake(); flushLive(true);
+    if (wantConnected && e.code !== 4000) {
+      const wait = Math.min(15000, 1000 * 2 ** retry++);
+      setState('reconnecting', 'warn'); $('ov').textContent = `Connection lost. Reconnecting in ${Math.round(wait / 1000)} s…`;
+      retryTimer = setTimeout(openSocket, wait);
+    } else {
+      if (e.code === 4000) wantConnected = false;
+      setState('disconnected', e.code === 4000 ? 'warn' : 'bad'); $('ov').textContent = e.code === 4000 ? 'Taken over by another device' : 'Disconnected';
+    }
+    $('ov').style.display = '';
+  };
   ws.onerror = () => log('socket error (wrong token?)');
   ws.onmessage = ev => typeof ev.data === 'string' ? onJson(JSON.parse(ev.data)) : onChunk(ev.data);
-  raf = requestAnimationFrame(draw);
-};
-$('disconnect').onclick = () => ws && ws.close();
-$('interrupt').onclick = () => ws && ws.send(JSON.stringify({ type: 'interrupt' }));
+  cancelAnimationFrame(raf); raf = requestAnimationFrame(draw);
+}
+$('disconnect').onclick = () => { wantConnected = false; clearTimeout(retryTimer); ws && ws.close(); };
+
+async function getWake() { try { if ('wakeLock' in navigator && !wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } } catch {} }
+function releaseWake() { try { wakeLock && wakeLock.release(); } catch {} wakeLock = null; }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && wantConnected && ws && ws.readyState === 1) getWake(); });
+$('interrupt').onclick = () => { flushLive(true); ws && ws.send(JSON.stringify({ type: 'interrupt' })); };
 
 function onJson(m) {
-  if (m.type === 'hello') { cfg = m; setState('live', 'ok'); log(`hello: engine=${m.engine} ${m.width}x${m.height}`); $('cv').width = m.width; $('cv').height = m.height; $('ov').textContent = 'Waiting for first frame…'; setCaps(m.conversation || {}); }
+  if (m.type === 'hello') { cfg = m; setState('live', 'ok'); log(`hello: engine=${m.engine} ${m.width}x${m.height}`); $('cv').width = m.width; $('cv').height = m.height; $('ov').textContent = 'Waiting for first frame…'; setCaps(m.conversation || {}); initCfg(m.state);
+    if (m.history_len === 0 && chatLog.length && ws.readyState === 1) ws.send(JSON.stringify({ type: 'history', messages: chatLog })); }
+  else if (m.type === 'history') log(`conversation restored on server (${m.restored} messages)`);
+  else if (m.type === 'turn_end') { if (m.brain) flushLive(false); else liveEl = null; }
   else if (m.type === 'state') { setState(m.state, 'warn'); $('ov').textContent = 'Server: ' + m.state + (m.detail ? ' — ' + m.detail : ''); }
   else if (m.type === 'pong') { rtt = performance.now() - m.t; $('m_rtt').textContent = rtt.toFixed(0) + ' ms'; }
+  else if (m.type === 'config') { fillCfg(m.state); $('cfgMsg').textContent = 'applied'; $('cfgMsg').className = 'pill ok'; setCaps(m.state.capabilities || {}); }
   else if (m.type === 'transcript') addTranscript(m);
   else if (m.type === 'latency') { $('m_voice').textContent = (m.first_audio_ms / 1000).toFixed(2) + ' s'; }
   else if (m.type === 'error') { log('SERVER ERROR: ' + m.message); setState('error', 'bad'); }
@@ -142,6 +216,7 @@ async function onChunk(buf) {
   if (T0 === null) T0 = ctx.currentTime + lead;
   const aStart = T0 + h.audio_start_frame / FPS;
   if (aStart < ctx.currentTime + 0.02) { const shift = ctx.currentTime + 0.05 - aStart; T0 += shift; stalls++; log(`stall: chunk ${h.seq} late, rebuffered ${(shift*1000).toFixed(0)} ms`); }
+  if (h.speech) speakingUntil = Math.max(speakingUntil, aStart + 0.9);
   const f32 = new Float32Array(audio.length); for (let i = 0; i < audio.length; i++) f32[i] = audio[i] / 32768;
   const ab = ctx.createBuffer(1, f32.length, RATE); ab.copyToChannel(f32, 0);
   const src = ctx.createBufferSource(); src.buffer = ab; src.connect(ctx.destination);
@@ -189,12 +264,12 @@ function updateMetrics() {
 }
 setInterval(updateMetrics, 500);
 
-function pingLoop() { if (!ws || ws.readyState !== 1) return; ws.send(JSON.stringify({ type: 'ping', t: performance.now() })); setTimeout(pingLoop, 3000); }
-function statsLoop() {
-  if (!ws || ws.readyState !== 1) return;
+function pingLoop(g) { if (g !== gen || !ws || ws.readyState !== 1) return; ws.send(JSON.stringify({ type: 'ping', t: performance.now() })); setTimeout(() => pingLoop(g), 3000); }
+function statsLoop(gid) {
+  if (gid !== gen || !ws || ws.readyState !== 1) return;
   const g = T0 === null ? 0 : (ctx.currentTime - T0) * FPS;
   ws.send(JSON.stringify({ type: 'stats', stalls, rtt_ms: rtt, buffer_ms: T0 === null ? null : Math.round(Math.max(0, (maxFrame - g) / FPS * 1000)), speech_to_shown_ms: lastLat && Math.round(lastLat) }));
-  setTimeout(statsLoop, 2000);
+  setTimeout(() => statsLoop(gid), 2000);
 }
 
 
@@ -204,14 +279,21 @@ function setCaps(c) {
   caps = c; const el = $('caps');
   el.textContent = c.brain && c.tts ? 'brain + voice' : c.tts ? 'voice only' : c.brain ? 'brain, no voice' : 'not configured';
   el.className = 'pill ' + (c.brain && c.tts ? 'ok' : 'warn');
-  $('txt').disabled = !c.tts; $('say').disabled = !(c.brain && c.tts); $('speak').disabled = !c.tts;
+  $('listen').disabled = !c.tts; $('txt').disabled = !c.tts; $('say').disabled = !(c.brain && c.tts); $('speak').disabled = !c.tts;
 }
+let chatLog = store0('chatLog', []), liveText = '';
+function store0(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } }
+function saveLog() { chatLog = chatLog.slice(-40); try { localStorage.setItem('chatLog', JSON.stringify(chatLog)); } catch {} }
+function addLine(text) { const d = document.createElement('div'); d.textContent = text; $('chat').appendChild(d); $('chat').scrollTop = $('chat').scrollHeight; return d; }
+function flushLive(interrupted) {   // commit the in-progress assistant reply to the saved conversation
+  if (liveText) { chatLog.push({ role: 'assistant', content: liveText + (interrupted ? ' [interrupted]' : '') }); saveLog(); }
+  liveText = ''; liveEl = null;
+}
+chatLog.forEach(m => addLine((m.role === 'user' ? 'You: ' : 'Her: ') + m.content));
 function addTranscript(m) {
-  const chat = $('chat');
-  if (m.role === 'user') { liveEl = null; const d = document.createElement('div'); d.textContent = 'You: ' + m.text; chat.appendChild(d); }
-  else if (m.final) { const d = document.createElement('div'); d.textContent = 'Her: ' + m.text; chat.appendChild(d); liveEl = null; }
-  else { if (!liveEl) { liveEl = document.createElement('div'); liveEl.textContent = 'Her: '; chat.appendChild(liveEl); } liveEl.textContent += m.text; }
-  chat.scrollTop = chat.scrollHeight;
+  if (m.role === 'user') { flushLive(true); chatLog.push({ role: 'user', content: m.text }); saveLog(); addLine('You: ' + m.text); }
+  else if (m.final) { addLine('Her: ' + m.text); liveEl = null; }
+  else { if (!liveEl) liveEl = addLine('Her: '); liveEl.textContent += m.text; liveText += m.text; $('chat').scrollTop = $('chat').scrollHeight; }
 }
 function sendText(kind) {
   const t = $('txt').value.trim(); if (!t || !ws || ws.readyState !== 1) return;
@@ -219,6 +301,74 @@ function sendText(kind) {
 }
 $('say').onclick = () => sendText('say'); $('speak').onclick = () => sendText('speak');
 $('txt').onkeydown = e => { if (e.key === 'Enter') sendText(caps.brain ? 'say' : 'speak'); };
+
+// ---- voice & persona panel -------------------------------------------------
+const store = { get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
+let srv = null;
+function curVoice() { return $('voiceSel').value === '__other' ? $('voiceOther').value.trim() : $('voiceSel').value; }
+function gather(withKey) {
+  const cfg = { voice: curVoice(), speed: parseFloat($('speed').value), persona: $('persona').value, model: $('modelSel').value || undefined, use_custom: $('useCustom').value === '1' };
+  if ($('cBase').value.trim()) cfg.custom = { base_url: $('cBase').value.trim(), model: $('cModel').value.trim(), voice: $('cVoice').value.trim(), ...(withKey && $('cKey').value ? { api_key: $('cKey').value } : {}) };
+  return cfg;
+}
+function fillCfg(st) {
+  srv = st;
+  const vs = $('voiceSel'); vs.innerHTML = '';
+  (st.voices || []).forEach(v => vs.add(new Option(v, v))); vs.add(new Option('other…', '__other'));
+  if ((st.voices || []).includes(st.voice)) vs.value = st.voice; else if (st.voice) { vs.value = '__other'; $('voiceOther').value = st.voice; }
+  $('voiceOther').style.display = vs.value === '__other' ? '' : 'none';
+  $('speed').value = st.speed; $('speedV').textContent = Number(st.speed).toFixed(2).replace(/0$/, '') + '×';
+  $('persona').value = st.persona || '';
+  const ms = $('modelSel'); ms.innerHTML = ''; (st.models || []).forEach(m => ms.add(new Option(m, m))); if (st.model) ms.value = st.model;
+  if (st.custom) { $('cBase').value = st.custom.base_url; $('cModel').value = st.custom.model; $('cVoice').value = st.custom.voice; $('cKey').placeholder = st.custom.has_key ? 'API key set on the server (leave blank to keep)' : 'API key'; }
+  $('useCustom').value = st.provider === 'custom' ? '1' : '0'; showCustom();
+  const p = $('provider'); p.textContent = st.provider || 'no voice'; p.className = 'pill ' + (st.provider ? 'ok' : 'warn');
+}
+function showCustom() { const on = $('useCustom').value === '1'; const b = $('customBox'); b.style.display = on || $('cBase').value ? 'flex' : 'none'; }
+function initCfg(st) {
+  fillCfg(st);
+  const last = store.get('lastCfg', null);   // saved settings re-apply on every connect (keys are never saved)
+  if (last && last.use_custom) last.use_custom = false;   // its key is never saved, so don't auto-enable it
+  if (last && ws && ws.readyState === 1) { ws.send(JSON.stringify({ type: 'config', ...last })); }
+  renderPresets();
+}
+function send(cfg) { if (ws && ws.readyState === 1) { $('cfgMsg').textContent = 'applying…'; $('cfgMsg').className = 'pill warn'; ws.send(JSON.stringify({ type: 'config', ...cfg })); } }
+function applyAndRemember() { const c = gather(true); send(c); const { custom, ...rest } = c; store.set('lastCfg', custom ? { ...rest, custom: { ...custom, api_key: undefined } } : rest); }
+$('voiceSel').onchange = () => { $('voiceOther').style.display = $('voiceSel').value === '__other' ? '' : 'none'; if ($('voiceSel').value !== '__other') applyAndRemember(); };
+$('voiceOther').onchange = applyAndRemember;
+$('speed').oninput = () => $('speedV').textContent = Number($('speed').value).toFixed(2).replace(/0$/, '') + '×';
+$('speed').onchange = applyAndRemember;
+$('useCustom').onchange = () => { showCustom(); if ($('useCustom').value === '0') applyAndRemember(); };
+$('applyCfg').onclick = applyAndRemember;
+$('testVoice').onclick = () => { if (ws && ws.readyState === 1) { $('m_voice').textContent = '…'; awaitSpeech = true; sentAt = performance.now(); ws.send(JSON.stringify({ type: 'speak', text: 'Hello, this is how I sound.' })); } };
+
+// presets (voice, speed, persona, model, custom endpoint without its key) live in this browser only
+function renderPresets() { const sel = $('presetSel'); const cur = sel.value; sel.innerHTML = ''; sel.add(new Option('(none)', '')); Object.keys(store.get('presets', {})).forEach(n => sel.add(new Option(n, n))); sel.value = cur; }
+$('presetSave').onclick = () => { const name = prompt('Preset name?'); if (!name) return; const c = gather(false); if (c.custom) delete c.custom.api_key; const all = store.get('presets', {}); all[name] = c; store.set('presets', all); renderPresets(); $('presetSel').value = name; };
+$('presetDel').onclick = () => { const n = $('presetSel').value; if (!n) return; const all = store.get('presets', {}); delete all[n]; store.set('presets', all); renderPresets(); };
+$('presetSel').onchange = () => { const c = store.get('presets', {})[$('presetSel').value]; if (!c) return; send(c); store.set('lastCfg', c); };
+
+// ---- talk by voice (browser speech recognition) + immersive mode --------------
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null, listening = false, speakingUntil = 0;
+function startListen() {
+  if (!SR) { log('speech recognition is not supported in this browser'); return; }
+  rec = new SR(); rec.lang = navigator.language || 'en-US'; rec.continuous = true; rec.interimResults = false;
+  rec.onresult = e => {
+    for (let i = e.resultIndex; i < e.results.length; i++) if (e.results[i].isFinal) {
+      const t = e.results[i][0].transcript.trim();
+      if (t && ctx.currentTime >= speakingUntil) { $('txt').value = t; sendText(caps.brain ? 'say' : 'speak'); }   // ignore what her own voice leaks into the mic
+    }
+  };
+  rec.onend = () => { if (listening) { try { rec.start(); } catch {} } };
+  rec.onerror = e => { log('speech recognition: ' + e.error); if (e.error === 'not-allowed' || e.error === 'service-not-allowed') stopListen(); };
+  listening = true; try { rec.start(); } catch {} $('listen').textContent = '🎤 Listening…'; $('listen').classList.add('primary');
+}
+function stopListen() { listening = false; try { rec && rec.stop(); } catch {} rec = null; $('listen').textContent = '🎤 Talk'; $('listen').classList.remove('primary'); }
+$('listen').onclick = () => listening ? stopListen() : startListen();
+if (!SR) $('listen').style.display = 'none';
+$('immersive').onclick = () => document.body.classList.add('immersive');
+$('exitFull').onclick = () => document.body.classList.remove('immersive');
 
 // ---- driving audio ---------------------------------------------------------
 function toPcm24k(audioBuffer) {

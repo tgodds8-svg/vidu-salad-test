@@ -36,6 +36,19 @@ after the first sentence, not the whole reply. "Speak exactly" skips the brain (
 - Not built yet: speech-in (ASR). Typed input first.
 - Tested with a fake brain and fake TTS: `python3 -m tests.test_conversation`.
 
+## Daily-use features (client)
+- **Voice & persona panel:** voice dropdown, speed, brain model, editable persona, optional custom OpenAI-compatible voice
+  endpoint (its key lives only in server memory), named presets (saved in the browser; keys are never saved). Changes apply live.
+- **Talk by voice:** the "Talk" button uses the browser's speech recognition (Chrome/Safari). In Chrome that audio goes to Google's
+  recognizer. Anything her own voice leaks into the mic while she speaks is ignored; use headphones for the best result.
+- **Auto-reconnect + memory:** if the connection drops or the node is replaced, the page reconnects with backoff and re-sends the
+  conversation (last 40 messages, kept in this browser) to the fresh server.
+- **Screen stays awake** while connected; **Full screen** mode hides everything except her and a talk bar.
+- **Cost guards:** `IDLE_SHUTDOWN_MIN` (default 30; 0 disables) exits the server when the model is loaded and nobody has been
+  connected that long, which ends the container (restart policy is `never`). After a startup failure the container holds
+  `FAIL_HOLD_SEC` (default 900) so `/status` can be read, then exits instead of billing forever. Confirm in the Salad portal
+  that an exited group stops billing the first time.
+
 ## Run it (hands-off)
 ```
 export SALAD_API_KEY=...   HF_TOKEN=...
