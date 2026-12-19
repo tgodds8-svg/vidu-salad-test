@@ -28,7 +28,7 @@
   .grid span:nth-child(odd) { color:var(--mute); }
   .pill { font-size:12px; padding:2px 8px; border-radius:99px; border:1px solid var(--line); color:var(--mute); }
   .pill.ok { color:var(--ok); border-color:var(--ok); } .pill.bad { color:var(--bad); border-color:var(--bad); } .pill.warn { color:var(--warn); border-color:var(--warn); }
-  input[type=text],input[type=password],select { padding:8px;border-radius:9px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit;min-width:0; }
+  input:not([type]),input[type=text],input[type=password],input[type=number],textarea,select { padding:8px;border-radius:9px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit;min-width:0; }
   summary { cursor:pointer; }
   #exitFull { display:none; }
   body.immersive { padding:0; overflow:hidden; }
@@ -39,7 +39,21 @@
   body.immersive #talkPanel { --text:#e8eaf0; --mute:#aab0c0; --panel:#1a1d27; --bg:#0f1117; --line:#3a4052; color:#e8eaf0; }
   body.immersive #chat { max-height:90px; }
   body.immersive #exitFull { display:inline-block; }
-  #log { font:12px/1.4 ui-monospace,monospace; color:var(--mute); max-height:120px; overflow:auto; white-space:pre-wrap; }
+  #log { font:12px/1.4 ui-monospace,monospace; color:var(--mute); max-height:120px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; word-break:break-word; }
+  /* phones: nothing may be wider than the screen (long log lines / inputs used to push the page sideways) */
+  html, body { max-width:100%; overflow-x:hidden; }
+  main > *, .panel, .row > *, .grid > * { min-width:0; }
+  .panel { overflow-wrap:anywhere; }
+  .grid span { overflow-wrap:anywhere; }
+  input, select, textarea, button { max-width:100%; }
+  textarea { width:100%; }
+  .row > input:not([type=range]):not([type=file]):not([type=checkbox]) { flex:1 1 140px; }
+  @media (max-width:420px) {
+    body { padding:10px 10px 32px; }
+    .panel { padding:10px; }
+    button { padding:9px 11px; }
+    .grid { grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:6px 10px; font-size:14px; }
+  }
 </style>
 </head>
 <body>
@@ -117,7 +131,7 @@
       <input id="cKey" type="password" placeholder="API key (kept on the server only for this session; never saved here)">
       <div class="row"><input id="cModel" type="text" placeholder="model (tts-1)" style="flex:1"><input id="cVoice" type="text" placeholder="voice (alloy)" style="flex:1"></div>
     </div>
-    <div class="row" style="margin-top:8px"><label for="modelSel">Brain model</label><select id="modelSel" style="flex:1"></select></div>
+    <div class="row" style="margin-top:8px"><label for="modelSel">Brain model</label><input id="modelSel" list="modelList" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="model name" style="flex:1"><datalist id="modelList"></datalist><button id="modelRefresh" type="button" title="Fetch the model list from your brain provider">Refresh</button></div>
     <label for="persona" style="display:block;margin-top:8px">Persona / system prompt</label>
     <textarea id="persona" rows="5" style="width:100%;margin-top:4px;padding:9px;border-radius:9px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit"></textarea>
     <div class="row" style="margin-top:8px"><button id="applyCfg" class="primary">Apply</button><span id="cfgMsg" class="pill">–</span></div>
@@ -319,7 +333,7 @@ const store = { get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? 
 let srv = null;
 function curVoice() { return $('voiceSel').value === '__other' ? $('voiceOther').value.trim() : $('voiceSel').value; }
 function gather(withKey) {
-  const cfg = { voice: curVoice(), speed: parseFloat($('speed').value), persona: $('persona').value, model: $('modelSel').value || undefined, use_custom: $('useCustom').value === '1' };
+  const cfg = { voice: curVoice(), speed: parseFloat($('speed').value), persona: $('persona').value, model: $('modelSel').value.trim() || undefined, use_custom: $('useCustom').value === '1' };
   if ($('cBase').value.trim()) cfg.custom = { base_url: $('cBase').value.trim(), model: $('cModel').value.trim(), voice: $('cVoice').value.trim(), ...(withKey && $('cKey').value ? { api_key: $('cKey').value } : {}) };
   return cfg;
 }
@@ -331,7 +345,7 @@ function fillCfg(st) {
   $('voiceOther').style.display = vs.value === '__other' ? '' : 'none';
   $('speed').value = st.speed; $('speedV').textContent = Number(st.speed).toFixed(2).replace(/0$/, '') + '×';
   $('persona').value = st.persona || '';
-  const ms = $('modelSel'); ms.innerHTML = ''; (st.models || []).forEach(m => ms.add(new Option(m, m))); if (st.model) ms.value = st.model;
+  const ml = $('modelList'); ml.innerHTML = ''; (st.models || []).forEach(m => ml.appendChild(new Option(m, m))); if (st.model && document.activeElement !== $('modelSel')) $('modelSel').value = st.model;
   if (st.custom) { $('cBase').value = st.custom.base_url; $('cModel').value = st.custom.model; $('cVoice').value = st.custom.voice; $('cKey').placeholder = st.custom.has_key ? 'API key set on the server (leave blank to keep)' : 'API key'; }
   $('useCustom').value = st.provider === 'custom' ? '1' : '0'; showCustom();
   const p = $('provider'); p.textContent = st.provider || 'no voice'; p.className = 'pill ' + (st.provider ? 'ok' : 'warn');
@@ -342,6 +356,7 @@ function initCfg(st) {
   const last = store.get('lastCfg', null);   // saved settings re-apply on every connect (keys are never saved)
   if (last && last.use_custom) last.use_custom = false;   // its key is never saved, so don't auto-enable it
   if (last && ws && ws.readyState === 1) { ws.send(JSON.stringify({ type: 'config', ...last })); }
+  if (st.capabilities && st.capabilities.brain && ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'config', refresh_models: true }));
   renderPresets();
 }
 function send(cfg) { if (ws && ws.readyState === 1) { $('cfgMsg').textContent = 'applying…'; $('cfgMsg').className = 'pill warn'; ws.send(JSON.stringify({ type: 'config', ...cfg })); } }
@@ -381,6 +396,9 @@ $('listen').onclick = () => listening ? stopListen() : startListen();
 if (!SR) $('listen').style.display = 'none';
 $('immersive').onclick = () => document.body.classList.add('immersive');
 $('exitFull').onclick = () => document.body.classList.remove('immersive');
+
+$('modelRefresh').onclick = () => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'config', refresh_models: true })); };
+$('modelSel').onchange = () => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'config', model: $('modelSel').value.trim() })); };
 
 // ---- avatars: pick/resize a photo, keep a small library on this device, send to the server
 const AV_KEY = 'vidu.avatars.v1';

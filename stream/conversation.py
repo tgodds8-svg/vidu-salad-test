@@ -89,6 +89,17 @@ class Brain:
                                                   "one to three sentences, as if speaking aloud."),
                    int(os.environ.get("BRAIN_MAX_TOKENS", "300")))
 
+    async def fetch_models(self, http: aiohttp.ClientSession) -> list[str]:
+        """GET {base}/models (OpenAI-compatible) -> model ids. Raises on failure."""
+        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+        async with http.get(f"{self.base_url}/models", headers=headers,
+                            timeout=aiohttp.ClientTimeout(total=15)) as r:
+            if r.status != 200:
+                raise RuntimeError(f"models HTTP {r.status}")
+            data = await r.json(content_type=None)
+        ids = [str(m.get("id", "")).strip() for m in (data.get("data") or []) if isinstance(m, dict)]
+        return [i for i in ids if i][:200]
+
     async def stream(self, http: aiohttp.ClientSession, history: list[dict]):
         """Yield text deltas from an OpenAI-compatible streaming chat completion."""
         headers = {"Content-Type": "application/json"}
@@ -214,6 +225,21 @@ class Conversation:
     def from_env(cls) -> "Conversation":
         return cls(Brain.from_env(), make_tts())
 
+    def _http(self) -> aiohttp.ClientSession:
+        if self.http is None:
+            self.http = aiohttp.ClientSession(trust_env=True, timeout=aiohttp.ClientTimeout(total=120))
+        return self.http
+
+    async def refresh_models(self) -> str | None:
+        """Ask the brain provider which models it offers. Returns an error string or None."""
+        if not self.brain:
+            return "no brain configured"
+        try:
+            self.live_models = await self.brain.fetch_models(self._http())
+        except Exception as exc:
+            return f"could not fetch the model list ({exc}); you can still type a model name"
+        return None
+
     def capabilities(self) -> dict:
         return {"brain": self.brain is not None, "tts": self.active_tts() is not None}
 
@@ -225,6 +251,7 @@ class Conversation:
         kind = "custom" if (self.use_custom and self.custom) else (
             "kokoro" if isinstance(self.tts, KokoroTTS) else "openai" if self.tts else None)
         models = [m.strip() for m in os.environ.get("BRAIN_MODELS", "").split(",") if m.strip()]
+        models += [m for m in getattr(self, "live_models", []) if m not in models]
         if self.brain and self.brain.model not in models:
             models.insert(0, self.brain.model)
         return {"provider": kind, "default_provider": "kokoro" if isinstance(self.tts, KokoroTTS) else "openai" if self.tts else None,

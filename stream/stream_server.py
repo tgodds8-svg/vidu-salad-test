@@ -329,6 +329,10 @@ async def ws_handler(request: web.Request) -> web.StreamResponse:
                         conv.history = clean_history(data.get("messages"))
                         await ws.send_json({"type": "history", "restored": len(conv.history)})
                 elif kind == "config":
+                    if data.get("refresh_models"):
+                        merr = await app["conversation"].refresh_models()
+                        if merr:
+                            await ws.send_json({"type": "error", "message": merr})
                     err = app["conversation"].configure(data)
                     if err:
                         await ws.send_json({"type": "error", "message": err})

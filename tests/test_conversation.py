@@ -229,6 +229,22 @@ async def brain_retry_test():
             check("persistent 503 still raises after retries", "503" in str(exc), str(exc))
     await runner.cleanup()
 
+    # live model list from {base}/models
+    async def models(request):
+        return _w.json_response({"data": [{"id": "qwen3.6-35b"}, {"id": "gpt-oss-120b"}, {"nope": 1}]})
+    app = _w.Application(); app.router.add_get("/v1/models", models)
+    runner = _w.AppRunner(app); await runner.setup(); await _w.TCPSite(runner, "127.0.0.1", 18942).start()
+    conv = C.Conversation(C.Brain("http://127.0.0.1:18942/v1", "k", "qwen3.6-35b", "sys", 50), None)
+    err = await conv.refresh_models()
+    st = conv.state()
+    check("model list is fetched from the provider and merged", err is None and st["models"] == ["qwen3.6-35b", "gpt-oss-120b"], (err, st["models"]))
+    conv.configure({"model": "some-typed-model"})
+    check("a typed model name is accepted", conv.state()["model"] == "some-typed-model" and "some-typed-model" in conv.state()["models"])
+    conv.brain.base_url = "http://127.0.0.1:1/v1"
+    check("model list failure is reported, not fatal", (await conv.refresh_models()) is not None)
+    await conv.close() if hasattr(conv, "close") else None
+    await runner.cleanup()
+
 asyncio.run(brain_retry_test())
 asyncio.run(main())
 print("\nFAILED: " + ", ".join(fails) if fails else "\nALL PASSED")
