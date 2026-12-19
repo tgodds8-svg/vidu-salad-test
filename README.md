@@ -27,6 +27,9 @@ after the first sentence, not the whole reply. "Speak exactly" skips the brain (
 - Brain: any OpenAI-compatible streaming chat endpoint. `BRAIN_BASE_URL` (ending in `/v1`), `BRAIN_API_KEY`,
   `BRAIN_MODEL`, `BRAIN_SYSTEM` (the persona and the only content policy; nothing here filters).
   It must be reachable from the internet, since Salad nodes cannot see your home network.
+- EarthRuntime: `export EARTHRUNTIME_KEY=...` before the deploy script sets base URL `https://api.earthruntime.com/v1`
+  and model `qwen3.6-35b`. It is chat-only, so voice comes from Kokoro or another TTS provider. Use a dedicated key on a small
+  prepaid balance: it sits in the container environment on a stranger's PC, so revoke it after tests.
 - Voice: `TTS_PROVIDER=kokoro` (local, free, 24 kHz native; untested on the node) or
   `TTS_BASE_URL`/`TTS_API_KEY`/`TTS_MODEL`/`TTS_VOICE` for an OpenAI-compatible `/audio/speech`.
 - Replies are capped (`BRAIN_MAX_TOKENS`, default 300); `*stage directions*`, markdown and emoji are not spoken.

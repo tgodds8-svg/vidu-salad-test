@@ -3,6 +3,7 @@
 #   export SALAD_API_KEY=...   HF_TOKEN=...      (read tokens; never commit or paste in chat)
 #   ./tools/deploy_live.sh
 # Optional: ORG (fukgradle) PROJECT (default) MAX_MINUTES (45) DRY_RUN=1
+# EARTHRUNTIME_KEY=... sets the brain (base URL, model qwen3.6-35b, key). Use a dedicated low-balance key.
 # Brain/voice (all optional, passed through): BRAIN_BASE_URL BRAIN_API_KEY BRAIN_MODEL BRAIN_SYSTEM
 #   TTS_PROVIDER=kokoro (local) or TTS_BASE_URL TTS_API_KEY TTS_MODEL TTS_VOICE (OpenAI-compatible)
 # Prints the phone URL when the model is ready. Ctrl-C or MAX_MINUTES deletes the group (stops billing).
@@ -13,6 +14,12 @@ GPU_CLASS="${GPU_CLASS:-851399fb-7329-4195-a042-d6514b28cf33}"   # RTX 5090 (fro
 IMAGE="${IMAGE:-ghcr.io/tgodds8-svg/vidu-salad-test:latest}"
 API="https://api.salad.com/api/public/organizations/$ORG/projects/$PROJECT/containers"
 : "${HF_TOKEN:?set HF_TOKEN}"; [ -n "${DRY_RUN:-}" ] || : "${SALAD_API_KEY:?set SALAD_API_KEY}"
+# EarthRuntime shortcut: one key configures the brain (OpenAI-compatible, qwen3.6-35b, reasoning off by default)
+if [ -n "${EARTHRUNTIME_KEY:-}" ]; then
+  export BRAIN_BASE_URL="${BRAIN_BASE_URL:-https://api.earthruntime.com/v1}"
+  export BRAIN_MODEL="${BRAIN_MODEL:-qwen3.6-35b}"
+  export BRAIN_API_KEY="${BRAIN_API_KEY:-$EARTHRUNTIME_KEY}"
+fi
 STREAM_TOKEN="${STREAM_TOKEN:-$(python3 -c 'import secrets;print(secrets.token_urlsafe(36))')}"
 
 BODY=$(NAME="$NAME" IMAGE="$IMAGE" GPU_CLASS="$GPU_CLASS" HF_TOKEN="$HF_TOKEN" STREAM_TOKEN="$STREAM_TOKEN" python3 - <<'PY'
