@@ -78,7 +78,7 @@ if [ "$MODE" = "live" ]; then
     state "blocked" "STREAM_TOKEN not set - refusing to open the websocket to the internet without a token"
     hold
   fi
-  state "live" "handing port ${PORT:-8080} to the stream server; engine loads next (see /status engine_state)"
+  if [ -n "${REFERENCE_IMAGE_B64:-}" ]; then if printf '%s' "$REFERENCE_IMAGE_B64" | base64 -d > /tmp/avatar-reference.jpg 2>/dev/null && [ -s /tmp/avatar-reference.jpg ]; then export AVATAR_IMAGE=/tmp/avatar-reference.jpg; export AVATAR_PROMPT="${AVATAR_PROMPT:-A person talking naturally to the camera, friendly expression, natural head movement.}"; echo "[entrypoint] using uploaded avatar reference photo"; else echo "[entrypoint] REFERENCE_IMAGE_B64 invalid; using built-in default avatar"; fi; unset REFERENCE_IMAGE_B64; fi; state "live" "handing port ${PORT:-8080} to the stream server; engine loads next (see /status engine_state)"
   kill "$STATUS_PID" 2>/dev/null; wait "$STATUS_PID" 2>/dev/null
   cd /opt
   export ENGINE=vidu PYTHONPATH=/opt PYTHONDONTWRITEBYTECODE=1
