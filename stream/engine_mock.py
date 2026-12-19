@@ -22,8 +22,14 @@ class MockEngine(Engine):
         self.step_ms = float(os.environ.get("MOCK_STEP_MS", "360"))
         self.index = 0
 
+    def queue_avatar(self, path: str) -> None:
+        self.pending_avatar = path
+
     def start_session(self) -> None:
         self.index = 0
+        path = getattr(self, "pending_avatar", None)
+        if path:  # mock "re-encode": remember the portrait so tests can see the swap happened
+            self.avatar_path, self.pending_avatar = path, None
 
     def _face(self, mouth: float, tick: int) -> np.ndarray:
         img = Image.new("RGB", (self.width, self.height), (28, 30, 44))

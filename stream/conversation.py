@@ -71,6 +71,9 @@ class SentenceSplitter:
 
 
 # ----------------------------------------------------------------------------- brain
+BRAIN_RETRY_BASE_S = float(os.environ.get("BRAIN_RETRY_BASE_S", "1.0"))
+
+
 class Brain:
     def __init__(self, base_url, api_key, model, system, max_tokens):
         self.base_url, self.api_key, self.model = base_url.rstrip("/"), api_key, model
@@ -93,7 +96,16 @@ class Brain:
             headers["Authorization"] = f"Bearer {self.api_key}"
         body = {"model": self.model, "stream": True, "max_tokens": self.max_tokens,
                 "messages": [{"role": "system", "content": self.system}, *history]}
-        async with http.post(f"{self.base_url}/chat/completions", json=body, headers=headers) as r:
+        # Transient upstream trouble (e.g. EarthRuntime 503 "authentication database
+        # temporarily unreachable") is retried before any text is spoken.
+        for attempt in range(4):
+            r = await http.post(f"{self.base_url}/chat/completions", json=body, headers=headers)
+            if r.status in (429, 500, 502, 503, 504) and attempt < 3:
+                await r.release()
+                await asyncio.sleep(BRAIN_RETRY_BASE_S * 2 ** attempt)
+                continue
+            break
+        async with r:
             if r.status != 200:
                 raise RuntimeError(f"brain HTTP {r.status}: {(await r.text())[:200]}")
             async for raw in r.content:

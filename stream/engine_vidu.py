@@ -180,8 +180,31 @@ class ViduEngine(Engine):
         return audio_ref.contiguous(), speech_cond.contiguous()
 
     # --------------------------------------------------------- session -------
+    def queue_avatar(self, path: str) -> None:
+        self.pending_avatar = path
+
+    def _apply_pending_avatar(self) -> None:
+        path = getattr(self, "pending_avatar", None)
+        if not path:
+            return
+        self.pending_avatar = None
+        from engine.apps.media import load_image
+        torch, ram = self.torch, self.ram
+        t0 = time.perf_counter()
+        try:
+            with torch.inference_mode():
+                pixels = load_image(Path(path), *self.low_hw)
+                with ram.releasing(ram.make_vae(self.models, device=ram.DEVICE)) as vae:
+                    self.source_latent = ram.encode_reference(vae, pixels, "source_latent")
+            print(f"[vidu] new portrait encoded {_ms(t0)} ms", flush=True)
+        except Exception as exc:  # keep the previous portrait rather than killing the session
+            import traceback
+            traceback.print_exc()
+            print(f"[vidu] avatar swap failed, keeping previous portrait: {exc}", flush=True)
+
     def start_session(self) -> None:
         torch, ram = self.torch, self.ram
+        self._apply_pending_avatar()
         try:
             self.vae.streaming_decode_finish()  # clear any causal cache left by an aborted session
         except Exception:

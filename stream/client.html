@@ -82,6 +82,17 @@
     </div>
   </div>
 
+  <details class="panel" id="avbox">
+    <summary><strong>Avatar</strong> <span class="pill" id="avname">current</span></summary>
+    <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap;align-items:center">
+      <input type="file" id="avfile" accept="image/*" style="max-width:100%">
+      <select id="avsaved" style="min-width:140px"><option value="">Saved avatars…</option></select>
+      <button id="avuse" type="button">Use</button>
+      <button id="avdel" type="button">Delete</button>
+    </div>
+    <div class="hint" id="avmsg">Pick a clear front-facing portrait. It is cropped to fit and applies in a few seconds (the page reconnects). Saved on this device only.</div>
+  </details>
+
   <details class="panel" id="cfgbox">
     <summary><strong>Voice &amp; persona</strong> <span id="provider" class="pill">–</span></summary>
     <div class="row" style="margin-top:10px">
@@ -197,7 +208,8 @@ function onJson(m) {
   else if (m.type === 'config') { fillCfg(m.state); $('cfgMsg').textContent = 'applied'; $('cfgMsg').className = 'pill ok'; setCaps(m.state.capabilities || {}); }
   else if (m.type === 'transcript') addTranscript(m);
   else if (m.type === 'latency') { $('m_voice').textContent = (m.first_audio_ms / 1000).toFixed(2) + ' s'; }
-  else if (m.type === 'error') { log('SERVER ERROR: ' + m.message); setState('error', 'bad'); }
+  else if (m.type === 'avatar') { $('avmsg').textContent = 'Avatar applied - reconnecting…'; return; }
+    if (m.type === 'error') { log('SERVER ERROR: ' + m.message); if (!/brain|tts|voice|avatar not changed/i.test(m.message)) setState('error', 'bad'); }
 }
 
 async function onChunk(buf) {
@@ -369,6 +381,41 @@ $('listen').onclick = () => listening ? stopListen() : startListen();
 if (!SR) $('listen').style.display = 'none';
 $('immersive').onclick = () => document.body.classList.add('immersive');
 $('exitFull').onclick = () => document.body.classList.remove('immersive');
+
+// ---- avatars: pick/resize a photo, keep a small library on this device, send to the server
+const AV_KEY = 'vidu.avatars.v1';
+function avLoad() { try { return JSON.parse(localStorage.getItem(AV_KEY) || '[]'); } catch (e) { return []; } }
+function avSave(list) { try { localStorage.setItem(AV_KEY, JSON.stringify(list)); return true; } catch (e) { return false; } }
+function avRefresh() {
+  const sel = $('avsaved'); const list = avLoad();
+  sel.innerHTML = '<option value="">Saved avatars…</option>' + list.map((a, i) => `<option value="${i}">${a.name.replace(/[<&>"]/g, '')}</option>`).join('');
+}
+function avSend(dataUrl, name) {
+  if (!ws || ws.readyState !== 1) { $('avmsg').textContent = 'Connect first, then pick the avatar.'; return; }
+  const b64 = dataUrl.split(',')[1] || '';
+  $('avmsg').textContent = 'Sending… the page will reconnect when it is applied.';
+  $('avname').textContent = name;
+  ws.send(JSON.stringify({ type: 'avatar', data: b64 }));
+}
+$('avfile').onchange = async e => {
+  const f = e.target.files && e.target.files[0]; e.target.value = ''; if (!f) return;
+  const url = URL.createObjectURL(f);
+  try {
+    const img = new Image(); await new Promise((ok, bad) => { img.onload = ok; img.onerror = bad; img.src = url; });
+    const sc = Math.min(1, 1024 / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * sc); c.height = Math.round(img.naturalHeight * sc);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    const dataUrl = c.toDataURL('image/jpeg', 0.9);
+    const name = (f.name || 'avatar').replace(/\.[^.]+$/, '').slice(0, 24) || 'avatar';
+    const list = avLoad().filter(a => a.name !== name); list.unshift({ name, data: dataUrl });
+    if (!avSave(list.slice(0, 8))) { avSave(list.slice(0, 3)); }
+    avRefresh(); avSend(dataUrl, name);
+  } catch (err) { $('avmsg').textContent = 'That photo could not be read. Try another image.'; }
+  finally { URL.revokeObjectURL(url); }
+};
+$('avuse').onclick = () => { const i = $('avsaved').value; if (i === '') return; const a = avLoad()[+i]; if (a) avSend(a.data, a.name); };
+$('avdel').onclick = () => { const i = $('avsaved').value; if (i === '') return; const l = avLoad(); l.splice(+i, 1); avSave(l); avRefresh(); };
+avRefresh();
 
 // ---- driving audio ---------------------------------------------------------
 function toPcm24k(audioBuffer) {

@@ -63,6 +63,35 @@ async def main():
         check("reconnect to same server reports history_len", h["history_len"] == 2, h)
         await ws.close()
 
+        # ---- avatar swap: crop to engine aspect, queue on engine, server closes 4001 so client reconnects
+        import base64, io
+        from PIL import Image
+        buf = io.BytesIO(); Image.new("RGB", (400, 200), (200, 50, 50)).save(buf, "JPEG")
+        b64 = base64.b64encode(buf.getvalue()).decode()
+        out = S.prepare_avatar(b64, 48, 64, out_path="/tmp/test-avatar.jpg")
+        im = Image.open(out)
+        check("avatar is cropped/resized to the engine aspect", im.size == (48, 64), im.size)
+        ws = await http.ws_connect(url)
+        await next_json(ws, "hello")
+        await ws.send_str(json.dumps({"type": "avatar", "data": "not-an-image"}))
+        e = await next_json(ws, "error")
+        check("bad avatar reports an error and keeps the session open", e and "avatar not changed" in e["message"] and not ws.closed, e)
+        await ws.send_str(json.dumps({"type": "avatar", "data": b64}))
+        a = await next_json(ws, "avatar")
+        check("good avatar is acknowledged", a and a["ok"], a)
+        end = time.monotonic() + 3
+        while not ws.closed and time.monotonic() < end:
+            await asyncio.sleep(0.05)
+            try:
+                await ws.receive(timeout=0.2)
+            except Exception:
+                pass
+        check("server closes with 4001 so the client reconnects", ws.close_code == 4001, ws.close_code)
+        ws = await http.ws_connect(url)
+        await next_json(ws, "hello")
+        check("next session applied the new avatar", getattr(app["engine"], "avatar_path", None) == "/tmp/avatar-live.jpg", getattr(app["engine"], "avatar_path", None))
+        await ws.close()
+
     # idle shutdown logic
     app["engine_state"]["state"] = "ready"
     now = time.monotonic()

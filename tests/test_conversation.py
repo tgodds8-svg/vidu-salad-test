@@ -201,6 +201,35 @@ async def main():
         await r.cleanup()
 
 
+async def brain_retry_test():
+    import aiohttp
+    from aiohttp import web as _w
+    from stream import conversation as C
+    C.BRAIN_RETRY_BASE_S = 0.01
+    calls = {"n": 0}
+
+    async def flaky(request):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            return _w.json_response({"error": {"message": "Service Unavailable", "code": "503"}}, status=503)
+        resp = _w.StreamResponse(); await resp.prepare(request)
+        await resp.write(b'data: {"choices":[{"delta":{"content":"hello"}}]}\n\ndata: [DONE]\n\n')
+        return resp
+    app = _w.Application(); app.router.add_post("/v1/chat/completions", flaky)
+    runner = _w.AppRunner(app); await runner.setup(); await _w.TCPSite(runner, "127.0.0.1", 18941).start()
+    async with aiohttp.ClientSession() as http:
+        b = C.Brain("http://127.0.0.1:18941/v1", "k", "m", "sys", 50)
+        out = "".join([d async for d in b.stream(http, [{"role": "user", "content": "hi"}])])
+        check("brain retries transient 503s then streams", out == "hello" and calls["n"] == 3, (out, calls))
+        calls["n"] = -10          # always 503
+        try:
+            [d async for d in b.stream(http, [{"role": "user", "content": "hi"}])]
+            check("persistent 503 still raises after retries", False)
+        except RuntimeError as exc:
+            check("persistent 503 still raises after retries", "503" in str(exc), str(exc))
+    await runner.cleanup()
+
+asyncio.run(brain_retry_test())
 asyncio.run(main())
 print("\nFAILED: " + ", ".join(fails) if fails else "\nALL PASSED")
 sys.exit(1 if fails else 0)

@@ -36,6 +36,10 @@ class Engine:
     def load(self) -> None:
         """Heavy one-time load (weights, caches). Called once at startup."""
 
+    def queue_avatar(self, path: str) -> None:
+        """Use this portrait (already cropped to the engine's aspect) from the next session on."""
+        raise NotImplementedError("this engine cannot swap avatars")
+
     def start_session(self) -> None:
         """Reset state for a new live session (prefill)."""
 

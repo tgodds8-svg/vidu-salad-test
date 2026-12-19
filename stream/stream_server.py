@@ -61,6 +61,33 @@ def token_ok(supplied: str | None) -> bool:
     return supplied is not None and hmac.compare_digest(supplied.encode(), TOKEN.encode())
 
 
+AVATAR_MAX_BYTES = 3 * 1024 * 1024
+AVATAR_PATH = "/tmp/avatar-live.jpg"
+
+
+def prepare_avatar(b64: str, width: int, height: int, out_path: str = AVATAR_PATH) -> str:
+    """Decode an uploaded photo, centre-crop it to the engine's aspect ratio and save a JPEG."""
+    import base64
+    raw = base64.b64decode(b64, validate=False)
+    if not raw or len(raw) > AVATAR_MAX_BYTES:
+        raise ValueError("photo is empty or too large (max 3 MB)")
+    img = Image.open(io.BytesIO(raw))
+    img = img.convert("RGB")
+    sw, sh = img.size
+    if sw < 64 or sh < 64:
+        raise ValueError("photo is too small")
+    target = width / height
+    if sw / sh > target:                       # too wide: trim the sides
+        nw = int(sh * target)
+        box = ((sw - nw) // 2, 0, (sw - nw) // 2 + nw, sh)
+    else:                                      # too tall: trim top and bottom
+        nh = int(sw / target)
+        box = (0, (sh - nh) // 2, sw, (sh - nh) // 2 + nh)
+    img = img.crop(box).resize((width, height), Image.LANCZOS)
+    img.save(out_path, "JPEG", quality=92)
+    return out_path
+
+
 def encode_jpegs(frames) -> list[bytes]:
     out = []
     for f in frames:
@@ -312,6 +339,17 @@ async def ws_handler(request: web.Request) -> web.StreamResponse:
                         if kind == "say":
                             await ws.send_json({"type": "transcript", "role": "user", "text": text, "final": True})
                         app["conversation"].start(session, ws, text, speak_only=(kind == "speak"))
+                elif kind == "avatar":
+                    try:
+                        path = await asyncio.get_running_loop().run_in_executor(
+                            None, prepare_avatar, str(data.get("data", "")), eng.width, eng.height)
+                        eng.queue_avatar(path)
+                    except Exception as exc:
+                        await ws.send_json({"type": "error", "message": f"avatar not changed: {exc}"})
+                        continue
+                    await ws.send_json({"type": "avatar", "ok": True})
+                    await ws.close(code=4001, message=b"avatar")   # client reconnects; new session uses it
+                    break
                 elif kind == "stats":
                     app["stats"].client = {k: v for k, v in data.items() if k != "type"}
     finally:
