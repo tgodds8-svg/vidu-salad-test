@@ -21,6 +21,18 @@ client -> server: binary PCM int16 24 kHz mono; JSON `ping`, `end_utterance`, `i
 server -> client: JSON `hello/state/pong/error`; binary chunk =
 `[u32 header_len][header json][0.5 s pcm][jpeg x12]` (13 frames on the first chunk).
 
+## Talking to her (brain + voice)
+Type in the "Talk to her" box. Text -> brain -> sentences -> TTS -> avatar audio, so she starts speaking
+after the first sentence, not the whole reply. "Speak exactly" skips the brain (voice test). Interrupt stops both.
+- Brain: any OpenAI-compatible streaming chat endpoint. `BRAIN_BASE_URL` (ending in `/v1`), `BRAIN_API_KEY`,
+  `BRAIN_MODEL`, `BRAIN_SYSTEM` (the persona and the only content policy; nothing here filters).
+  It must be reachable from the internet, since Salad nodes cannot see your home network.
+- Voice: `TTS_PROVIDER=kokoro` (local, free, 24 kHz native; untested on the node) or
+  `TTS_BASE_URL`/`TTS_API_KEY`/`TTS_MODEL`/`TTS_VOICE` for an OpenAI-compatible `/audio/speech`.
+- Replies are capped (`BRAIN_MAX_TOKENS`, default 300); `*stage directions*`, markdown and emoji are not spoken.
+- Not built yet: speech-in (ASR). Typed input first.
+- Tested with a fake brain and fake TTS: `python3 -m tests.test_conversation`.
+
 ## Run it (hands-off)
 ```
 export SALAD_API_KEY=...   HF_TOKEN=...

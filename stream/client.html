@@ -56,6 +56,16 @@
   </div>
 
   <div class="panel">
+    <div class="row" style="margin-bottom:8px"><strong>Talk to her</strong> <span id="caps" class="pill">not connected</span></div>
+    <div id="chat" style="max-height:150px;overflow:auto;margin-bottom:8px;font-size:14px"></div>
+    <div class="row">
+      <input id="txt" type="text" placeholder="Type a message…" style="flex:1;min-width:140px;padding:9px;border-radius:9px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit" disabled>
+      <button id="say" disabled>Send</button>
+      <button id="speak" disabled title="Skip the brain: she says exactly this">Speak exactly</button>
+    </div>
+  </div>
+
+  <div class="panel">
     <div class="grid">
       <span>Model time / chunk</span><span id="m_gen">–</span>
       <span>Chunk arrival jitter</span><span id="m_jit">–</span>
@@ -65,6 +75,7 @@
       <span>Downlink</span><span id="m_bw">–</span>
       <span>Speech → shown</span><span id="m_lat">–</span>
       <span>Time to first frame</span><span id="m_ttff">–</span>
+      <span>Text → voice starts</span><span id="m_voice">–</span>
     </div>
   </div>
   <div class="panel"><div id="log"></div></div>
@@ -98,7 +109,7 @@ $('connect').onclick = () => {
   T0 = null; frames.clear(); lastDrawn = -1; maxFrame = -1; stalls = 0; arrivals = []; genMs = [];
   setState('connecting', 'warn'); $('ov').textContent = 'Connecting…'; $('ov').style.display = '';
   ws.onopen = () => { ui(true); log('socket open'); pingLoop(); statsLoop(); };
-  ws.onclose = e => { ui(false); setState('disconnected', e.code === 4000 ? 'warn' : 'bad'); log('closed ' + e.code); stopMic(); cancelAnimationFrame(raf); $('ov').textContent = 'Disconnected'; $('ov').style.display = ''; };
+  ws.onclose = e => { ui(false); setCaps({}); $('caps').textContent = 'not connected'; setState('disconnected', e.code === 4000 ? 'warn' : 'bad'); log('closed ' + e.code); stopMic(); cancelAnimationFrame(raf); $('ov').textContent = 'Disconnected'; $('ov').style.display = ''; };
   ws.onerror = () => log('socket error (wrong token?)');
   ws.onmessage = ev => typeof ev.data === 'string' ? onJson(JSON.parse(ev.data)) : onChunk(ev.data);
   raf = requestAnimationFrame(draw);
@@ -107,9 +118,11 @@ $('disconnect').onclick = () => ws && ws.close();
 $('interrupt').onclick = () => ws && ws.send(JSON.stringify({ type: 'interrupt' }));
 
 function onJson(m) {
-  if (m.type === 'hello') { cfg = m; setState('live', 'ok'); log(`hello: engine=${m.engine} ${m.width}x${m.height}`); $('cv').width = m.width; $('cv').height = m.height; $('ov').textContent = 'Waiting for first frame…'; }
+  if (m.type === 'hello') { cfg = m; setState('live', 'ok'); log(`hello: engine=${m.engine} ${m.width}x${m.height}`); $('cv').width = m.width; $('cv').height = m.height; $('ov').textContent = 'Waiting for first frame…'; setCaps(m.conversation || {}); }
   else if (m.type === 'state') { setState(m.state, 'warn'); $('ov').textContent = 'Server: ' + m.state + (m.detail ? ' — ' + m.detail : ''); }
   else if (m.type === 'pong') { rtt = performance.now() - m.t; $('m_rtt').textContent = rtt.toFixed(0) + ' ms'; }
+  else if (m.type === 'transcript') addTranscript(m);
+  else if (m.type === 'latency') { $('m_voice').textContent = (m.first_audio_ms / 1000).toFixed(2) + ' s'; }
   else if (m.type === 'error') { log('SERVER ERROR: ' + m.message); setState('error', 'bad'); }
 }
 
@@ -183,6 +196,29 @@ function statsLoop() {
   ws.send(JSON.stringify({ type: 'stats', stalls, rtt_ms: rtt, buffer_ms: T0 === null ? null : Math.round(Math.max(0, (maxFrame - g) / FPS * 1000)), speech_to_shown_ms: lastLat && Math.round(lastLat) }));
   setTimeout(statsLoop, 2000);
 }
+
+
+// ---- conversation ----------------------------------------------------------
+let caps = {}, liveEl = null;
+function setCaps(c) {
+  caps = c; const el = $('caps');
+  el.textContent = c.brain && c.tts ? 'brain + voice' : c.tts ? 'voice only' : c.brain ? 'brain, no voice' : 'not configured';
+  el.className = 'pill ' + (c.brain && c.tts ? 'ok' : 'warn');
+  $('txt').disabled = !c.tts; $('say').disabled = !(c.brain && c.tts); $('speak').disabled = !c.tts;
+}
+function addTranscript(m) {
+  const chat = $('chat');
+  if (m.role === 'user') { liveEl = null; const d = document.createElement('div'); d.textContent = 'You: ' + m.text; chat.appendChild(d); }
+  else if (m.final) { const d = document.createElement('div'); d.textContent = 'Her: ' + m.text; chat.appendChild(d); liveEl = null; }
+  else { if (!liveEl) { liveEl = document.createElement('div'); liveEl.textContent = 'Her: '; chat.appendChild(liveEl); } liveEl.textContent += m.text; }
+  chat.scrollTop = chat.scrollHeight;
+}
+function sendText(kind) {
+  const t = $('txt').value.trim(); if (!t || !ws || ws.readyState !== 1) return;
+  $('txt').value = ''; $('m_voice').textContent = '…'; awaitSpeech = true; sentAt = performance.now(); ws.send(JSON.stringify({ type: kind, text: t }));
+}
+$('say').onclick = () => sendText('say'); $('speak').onclick = () => sendText('speak');
+$('txt').onkeydown = e => { if (e.key === 'Enter') sendText(caps.brain ? 'say' : 'speak'); };
 
 // ---- driving audio ---------------------------------------------------------
 function toPcm24k(audioBuffer) {

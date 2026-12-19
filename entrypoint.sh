@@ -64,6 +64,13 @@ if [ "$MODE" = "live" ]; then
   state "stream-deps" "installing aiohttp + pillow into the model venv"
   "$PY" -m pip --isolated --disable-pip-version-check install --no-user -q aiohttp pillow \
     || { state "failed" "pip install aiohttp pillow failed"; sleep infinity; }
+  if [ "${TTS_PROVIDER:-}" = "kokoro" ]; then
+    state "kokoro" "installing + pre-fetching local Kokoro voice (best effort)"
+    export HF_HOME="${HF_HOME:-$VIDU_S3_ROOT/cache/huggingface}"
+    "$PY" -m pip --isolated --disable-pip-version-check install --no-user -q kokoro soundfile \
+      && "$PY" -c "from kokoro import KPipeline; p=KPipeline(lang_code='a'); list(p('Ready.', voice='${KOKORO_VOICE:-af_heart}')); print('kokoro ok')" \
+      || state "kokoro-failed" "Kokoro setup failed; streaming still works, 'say'/'speak' will report no voice. Use TTS_BASE_URL instead."
+  fi
   if [ -z "${STREAM_TOKEN:-${STATUS_TOKEN:-}}" ]; then
     state "blocked" "STREAM_TOKEN not set - refusing to open the websocket to the internet without a token"
     sleep infinity

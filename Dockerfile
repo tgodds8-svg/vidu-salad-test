@@ -9,8 +9,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 # gcc/libc6-dev/python3-dev: Triton compiles kernels at runtime (run 1 failure)
 # fontconfig/fonts-dejavu-core: ffmpeg drawtext in the benchmark mux (run 2 failure)
+# espeak-ng: phonemizer for the optional local Kokoro voice (TTS_PROVIDER=kokoro)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates curl git python3 gcc libc6-dev python3-dev fontconfig fonts-dejavu-core \
+      ca-certificates curl git python3 gcc libc6-dev python3-dev fontconfig fonts-dejavu-core espeak-ng \
     && rm -rf /var/lib/apt/lists/*
 
 RUN curl -LsSf https://astral.sh/uv/install.sh | sh

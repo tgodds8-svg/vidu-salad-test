@@ -42,6 +42,7 @@ from pathlib import Path
 from aiohttp import WSMsgType, web
 from PIL import Image
 
+from .conversation import Conversation
 from .engine_base import BODY_FRAMES, CHUNK_BYTES, CHUNK_SECONDS, FPS, Engine, silence_chunk
 
 TOKEN = os.environ.get("STREAM_TOKEN") or os.environ.get("STATUS_TOKEN", "")
@@ -251,7 +252,8 @@ async def ws_handler(request: web.Request) -> web.StreamResponse:
     app["session"] = session
     await ws.send_json({"type": "hello", "engine": eng.name, "fps": FPS, "width": eng.width,
                         "height": eng.height, "chunk_seconds": CHUNK_SECONDS,
-                        "input_rate": 24000, "body_frames": BODY_FRAMES})
+                        "input_rate": 24000, "body_frames": BODY_FRAMES,
+                        "conversation": app["conversation"].capabilities()})
     session.start()
     send_task = asyncio.create_task(session.sender())
     try:
@@ -269,10 +271,18 @@ async def ws_handler(request: web.Request) -> web.StreamResponse:
                 elif kind == "end_utterance":
                     session.end_utterance()
                 elif kind == "interrupt":
+                    app["conversation"].cancel()
                     session.interrupt()
+                elif kind in ("say", "speak"):
+                    text = str(data.get("text", "")).strip()[:2000]
+                    if text:
+                        if kind == "say":
+                            await ws.send_json({"type": "transcript", "role": "user", "text": text, "final": True})
+                        app["conversation"].start(session, ws, text, speak_only=(kind == "speak"))
                 elif kind == "stats":
                     app["stats"].client = {k: v for k, v in data.items() if k != "type"}
     finally:
+        app["conversation"].cancel()
         session.close()
         send_task.cancel()
         if app.get("session") is session:
@@ -294,6 +304,7 @@ async def status(request: web.Request):
     return web.json_response({"engine": request.app["engine"].name,
                               "engine_state": request.app["engine_state"],
                               "session_active": request.app.get("session") is not None,
+                              "conversation": request.app["conversation"].capabilities(),
                               "timing": request.app["stats"].summary()})
 
 
@@ -304,6 +315,7 @@ def make_app(engine: Engine) -> web.Application:
     app["stats"] = Stats()
     app["jpeg_pool"] = ThreadPoolExecutor(max_workers=3, thread_name_prefix="jpeg")
     app["session"] = None
+    app["conversation"] = Conversation.from_env()
     app.add_routes([web.get("/health", health), web.get("/", index),
                     web.get("/status", status), web.get("/ws", ws_handler)])
 
@@ -320,6 +332,10 @@ def make_app(engine: Engine) -> web.Application:
         threading.Thread(target=work, name="engine-load", daemon=True).start()
 
     app.on_startup.append(load_engine)
+
+    async def close_conversation(app):
+        await app["conversation"].close()
+    app.on_cleanup.append(close_conversation)
     return app
 
 
