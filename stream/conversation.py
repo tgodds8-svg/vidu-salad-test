@@ -232,6 +232,17 @@ class Conversation:
     def from_env(cls) -> "Conversation":
         return cls(Brain.from_env(), make_tts())
 
+    def _brain_http(self) -> aiohttp.ClientSession:
+        """Session used for the brain only: via the tailnet SOCKS5 proxy when BRAIN_SOCKS_PROXY is set."""
+        proxy = os.environ.get("BRAIN_SOCKS_PROXY", "")
+        if not proxy:
+            return self._http()
+        if getattr(self, "brain_http", None) is None:
+            from aiohttp_socks import ProxyConnector
+            self.brain_http = aiohttp.ClientSession(connector=ProxyConnector.from_url(proxy, rdns=True),
+                                                    timeout=aiohttp.ClientTimeout(total=120))
+        return self.brain_http
+
     def _http(self) -> aiohttp.ClientSession:
         if self.http is None:
             self.http = aiohttp.ClientSession(trust_env=True, timeout=aiohttp.ClientTimeout(total=120))
@@ -242,7 +253,7 @@ class Conversation:
         if not self.brain:
             return "no brain configured"
         try:
-            self.live_models = await self.brain.fetch_models(self._http())
+            self.live_models = await self.brain.fetch_models(self._brain_http())
         except Exception as exc:
             return f"could not fetch the model list ({exc}); you can still type a model name"
         return None
@@ -367,7 +378,7 @@ class Conversation:
         try:
             self.brain.on_retry = lambda n, total, status: asyncio.get_running_loop().create_task(
                 ws.send_json({"type": "brain_retry", "attempt": n, "of": total, "status": status}))
-            async for delta in self.brain.stream(self.http, self.history):
+            async for delta in self.brain.stream(self._brain_http(), self.history):
                 reply_parts.append(delta)
                 await ws.send_json({"type": "transcript", "role": "assistant", "text": delta, "final": False})
                 for piece in splitter.feed(delta):
@@ -381,3 +392,5 @@ class Conversation:
         self.cancel()
         if self.http:
             await self.http.close()
+        if getattr(self, "brain_http", None):
+            await self.brain_http.close()

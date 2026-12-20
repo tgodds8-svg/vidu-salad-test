@@ -74,6 +74,27 @@ if [ "$MODE" = "live" ]; then
       && "$PY" -c "from kokoro import KPipeline; p=KPipeline(lang_code='a'); list(p('Ready.', voice='${KOKORO_VOICE:-af_heart}')); print('kokoro ok')" \
       || state "kokoro-failed" "Kokoro setup failed; streaming still works, 'say'/'speak' will report no voice. Use TTS_BASE_URL instead."
   fi
+  if [ -n "${TS_AUTHKEY:-}" ]; then
+    state "tailscale" "joining your tailnet (userspace) so the brain can reach your own device"
+    if command -v tailscaled >/dev/null 2>&1; then
+      "$PY" -m pip --isolated --disable-pip-version-check install --no-user -q aiohttp-socks \
+        || state "tailscale-failed" "pip install aiohttp-socks failed"
+      mkdir -p /tmp/tailscale
+      tailscaled --tun=userspace-networking --socks5-server=127.0.0.1:1055 \
+        --state=mem: --socket=/tmp/tailscale/tailscaled.sock >/tmp/tailscaled.log 2>&1 &
+      sleep 3
+      if tailscale --socket=/tmp/tailscale/tailscaled.sock up --authkey="$TS_AUTHKEY" \
+           --hostname="salad-vidu-$(head -c4 /dev/urandom | od -An -tx1 | tr -d ' \n')" --accept-dns=false --timeout=60s >/tmp/tailscale-up.log 2>&1; then
+        export BRAIN_SOCKS_PROXY="socks5://127.0.0.1:1055"
+        state "tailscale-up" "joined the tailnet; brain requests go through it"
+      else
+        state "tailscale-failed" "tailscale up failed: $(tail -c 200 /tmp/tailscale-up.log | tr '\n' ' ')"
+      fi
+    else
+      state "tailscale-failed" "tailscale is not installed in this image"
+    fi
+    unset TS_AUTHKEY
+  fi
   if [ -z "${STREAM_TOKEN:-${STATUS_TOKEN:-}}" ]; then
     state "blocked" "STREAM_TOKEN not set - refusing to open the websocket to the internet without a token"
     hold

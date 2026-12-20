@@ -5,6 +5,7 @@
 # Optional: ORG (fukgradle) PROJECT (default) MAX_MINUTES (45) DRY_RUN=1
 # EARTHRUNTIME_KEY=... sets the brain (base URL, model qwen3.6-35b, key). Use a dedicated low-balance key.
 # Brain/voice (all optional, passed through): BRAIN_BASE_URL BRAIN_API_KEY BRAIN_MODEL BRAIN_SYSTEM
+#   TS_AUTHKEY=<tailscale auth key> lets the container reach a brain on your own tailnet (BRAIN_BASE_URL=http://100.x.y.z:PORT/v1)
 #   TTS_PROVIDER=kokoro (local) or TTS_BASE_URL TTS_API_KEY TTS_MODEL TTS_VOICE (OpenAI-compatible)
 # Prints the phone URL when the model is ready. Ctrl-C or MAX_MINUTES deletes the group (stops billing).
 set -euo pipefail
@@ -37,10 +38,10 @@ print(json.dumps({
       "HF_TOKEN": os.environ["HF_TOKEN"], "STREAM_TOKEN": os.environ["STREAM_TOKEN"],
       "STATUS_TOKEN": os.environ["STREAM_TOKEN"],
       **{k: os.environ[k] for k in ("BRAIN_BASE_URL","BRAIN_API_KEY","BRAIN_MODEL","BRAIN_SYSTEM","BRAIN_MAX_TOKENS",
-          "TTS_PROVIDER","TTS_BASE_URL","TTS_API_KEY","TTS_MODEL","TTS_VOICE","KOKORO_VOICE") if os.environ.get(k)}}}}))
+          "TS_AUTHKEY","TTS_PROVIDER","TTS_BASE_URL","TTS_API_KEY","TTS_MODEL","TTS_VOICE","KOKORO_VOICE") if os.environ.get(k)}}}}))
 PY
 )
-redact() { local t="$1"; for v in HF_TOKEN STREAM_TOKEN BRAIN_API_KEY TTS_API_KEY; do
+redact() { local t="$1"; for v in HF_TOKEN STREAM_TOKEN BRAIN_API_KEY TTS_API_KEY TS_AUTHKEY; do
     [ -n "${!v:-}" ] && t="${t//${!v}/<$v>}"; done; printf '%s\n' "$t"; }
 if [ -n "${DRY_RUN:-}" ]; then redact "$BODY"; exit 0; fi
 
