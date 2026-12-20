@@ -222,7 +222,8 @@ function onJson(m) {
   else if (m.type === 'config') { fillCfg(m.state); $('cfgMsg').textContent = 'applied'; $('cfgMsg').className = 'pill ok'; setCaps(m.state.capabilities || {}); }
   else if (m.type === 'transcript') addTranscript(m);
   else if (m.type === 'latency') { $('m_voice').textContent = (m.first_audio_ms / 1000).toFixed(2) + ' s'; }
-  else if (m.type === 'avatar') { $('avmsg').textContent = 'Avatar applied - reconnecting…'; return; }
+  else if (m.type === 'brain_retry') { log('Brain provider returned HTTP ' + m.status + ' - retrying (' + m.attempt + '/' + m.of + ')…'); return; }
+    if (m.type === 'avatar') { $('avmsg').textContent = 'Avatar applied - reconnecting…'; return; }
     if (m.type === 'error') { log('SERVER ERROR: ' + m.message); if (!/brain|tts|voice|avatar not changed/i.test(m.message)) setState('error', 'bad'); }
 }
 

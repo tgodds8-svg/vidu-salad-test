@@ -72,6 +72,7 @@ class SentenceSplitter:
 
 # ----------------------------------------------------------------------------- brain
 BRAIN_RETRY_BASE_S = float(os.environ.get("BRAIN_RETRY_BASE_S", "1.0"))
+BRAIN_RETRIES = int(os.environ.get("BRAIN_RETRIES", "6"))   # ~25 s of patience for provider hiccups
 
 
 class Brain:
@@ -109,11 +110,17 @@ class Brain:
                 "messages": [{"role": "system", "content": self.system}, *history]}
         # Transient upstream trouble (e.g. EarthRuntime 503 "authentication database
         # temporarily unreachable") is retried before any text is spoken.
-        for attempt in range(4):
+        for attempt in range(BRAIN_RETRIES + 1):
             r = await http.post(f"{self.base_url}/chat/completions", json=body, headers=headers)
-            if r.status in (429, 500, 502, 503, 504) and attempt < 3:
+            if r.status in (429, 500, 502, 503, 504) and attempt < BRAIN_RETRIES:
                 await r.release()
-                await asyncio.sleep(BRAIN_RETRY_BASE_S * 2 ** attempt)
+                cb = getattr(self, "on_retry", None)
+                if cb:
+                    try:
+                        cb(attempt + 1, BRAIN_RETRIES, r.status)
+                    except Exception:
+                        pass
+                await asyncio.sleep(min(BRAIN_RETRY_BASE_S * 2 ** attempt, 6.0))
                 continue
             break
         async with r:
@@ -358,6 +365,8 @@ class Conversation:
     async def _produce(self, ws, queue: asyncio.Queue, reply_parts: list[str]):
         splitter = SentenceSplitter()
         try:
+            self.brain.on_retry = lambda n, total, status: asyncio.get_running_loop().create_task(
+                ws.send_json({"type": "brain_retry", "attempt": n, "of": total, "status": status}))
             async for delta in self.brain.stream(self.http, self.history):
                 reply_parts.append(delta)
                 await ws.send_json({"type": "transcript", "role": "assistant", "text": delta, "final": False})
