@@ -213,18 +213,18 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 $('interrupt').onclick = () => { flushLive(true); ws && ws.send(JSON.stringify({ type: 'interrupt' })); };
 
 function onJson(m) {
-  if (m.type === 'hello') { cfg = m; setState('live', 'ok'); log(`hello: engine=${m.engine} ${m.width}x${m.height}`); $('cv').width = m.width; $('cv').height = m.height; $('ov').textContent = 'Waiting for first frame…'; setCaps(m.conversation || {}); initCfg(m.state);
+  if (m.type === 'hello') { cfg = m; setState('live', 'ok'); log(`hello: engine=${m.engine} ${m.width}x${m.height}`); $('cv').width = m.width; $('cv').height = m.height; $('ov').textContent = 'Waiting for first frame…'; toLuna({ type: 'ready', v: 1 }); setCaps(m.conversation || {}); initCfg(m.state);
     if (m.history_len === 0 && chatLog.length && ws.readyState === 1) ws.send(JSON.stringify({ type: 'history', messages: chatLog })); }
   else if (m.type === 'history') log(`conversation restored on server (${m.restored} messages)`);
-  else if (m.type === 'turn_end') { if (m.brain) flushLive(false); else liveEl = null; }
+  else if (m.type === 'turn_end') { if (m.brain && !fellBack && liveText) toLuna({ type: 'turn', who: 'EarthRuntime', user: lastAsk, assistant: liveText }); if (m.brain) flushLive(false); else liveEl = null; }
   else if (m.type === 'state') { setState(m.state, 'warn'); $('ov').textContent = 'Server: ' + m.state + (m.detail ? ' — ' + m.detail : ''); }
   else if (m.type === 'pong') { rtt = performance.now() - m.t; $('m_rtt').textContent = rtt.toFixed(0) + ' ms'; }
   else if (m.type === 'config') { fillCfg(m.state); $('cfgMsg').textContent = 'applied'; $('cfgMsg').className = 'pill ok'; setCaps(m.state.capabilities || {}); }
   else if (m.type === 'transcript') addTranscript(m);
   else if (m.type === 'latency') { $('m_voice').textContent = (m.first_audio_ms / 1000).toFixed(2) + ' s'; }
-  else if (m.type === 'brain_retry') { log('Brain provider returned HTTP ' + m.status + ' - retrying (' + m.attempt + '/' + m.of + ')…'); return; }
+  else if (m.type === 'brain_retry') { log('Brain provider returned HTTP ' + m.status + ' - retrying (' + m.attempt + '/' + m.of + ')…'); fallbackToPhone('EarthRuntime HTTP ' + m.status); return; }
     if (m.type === 'avatar') { $('avmsg').textContent = 'Avatar applied - reconnecting…'; return; }
-    if (m.type === 'error') { log('SERVER ERROR: ' + m.message); if (!/brain|tts|voice|avatar not changed/i.test(m.message)) setState('error', 'bad'); }
+    if (m.type === 'error') { log('SERVER ERROR: ' + m.message); if (/brain/i.test(m.message)) fallbackToPhone('EarthRuntime error'); if (!/brain|tts|voice|avatar not changed/i.test(m.message)) setState('error', 'bad'); }
 }
 
 async function onChunk(buf) {
@@ -244,6 +244,7 @@ async function onChunk(buf) {
   const aStart = T0 + h.audio_start_frame / FPS;
   if (aStart < ctx.currentTime + 0.02) { const shift = ctx.currentTime + 0.05 - aStart; T0 += shift; stalls++; log(`stall: chunk ${h.seq} late, rebuffered ${(shift*1000).toFixed(0)} ms`); }
   if (h.speech) speakingUntil = Math.max(speakingUntil, aStart + 0.9);
+  if (lunaBusy) { if (h.speech) lunaSaw = true; else if (lunaSaw) lunaRelease(); }
   const f32 = new Float32Array(audio.length); for (let i = 0; i < audio.length; i++) f32[i] = audio[i] / 32768;
   const ab = ctx.createBuffer(1, f32.length, RATE); ab.copyToChannel(f32, 0);
   const src = ctx.createBufferSource(); src.buffer = ab; src.connect(ctx.destination);
@@ -322,9 +323,51 @@ function addTranscript(m) {
   else if (m.final) { addLine('Her: ' + m.text); liveEl = null; }
   else { if (!liveEl) liveEl = addLine('Her: '); liveEl.textContent += m.text; liveText += m.text; $('chat').scrollTop = $('chat').scrollHeight; }
 }
+
+// ---- Luna app bridge: only active when this page runs inside Luna's iframe ------------------
+// Luna can answer with a model on the phone (backup, or phone-only). It sends sentences here and this
+// page speaks them one at a time through the normal "speak exactly" channel, waiting for each to finish.
+const inLuna = window.parent !== window;
+let lunaMode = 'off', lunaQ = [], lunaBusy = false, lunaSaw = false, lunaTimer = null, lunaTurn = 0, lastAsk = '', fellBack = false;
+function toLuna(msg) { if (inLuna) { try { window.parent.postMessage({ source: 'vidu', ...msg }, '*'); } catch {} } }
+function lunaRelease() { lunaBusy = false; clearTimeout(lunaTimer); lunaPump(); }
+function lunaPump() {
+  if (lunaBusy || !lunaQ.length || !ws || ws.readyState !== 1) { if (!lunaBusy && !lunaQ.length && lunaTurn) toLuna({ type: 'spoken_done', turn: lunaTurn }); return; }
+  lunaBusy = true; lunaSaw = false;
+  const text = lunaQ.shift();
+  if (!lunaSentAt) { awaitSpeech = true; sentAt = performance.now(); lunaSentAt = true; }
+  ws.send(JSON.stringify({ type: 'speak', text }));
+  clearTimeout(lunaTimer); lunaTimer = setTimeout(lunaRelease, 25000);   // never stall the queue
+}
+let lunaSentAt = false;
+function askLuna(text, reason) {
+  lunaQ.length = 0; lunaBusy = false; lunaSentAt = false; lunaTurn++;
+  toLuna({ type: 'ask', text, turn: lunaTurn, reason: reason || '' });
+  log('Brain: asking the phone model' + (reason ? ' (' + reason + ')' : ''));
+}
+function fallbackToPhone(reason) {
+  if (!inLuna || lunaMode !== 'auto' || fellBack || !lastAsk) return false;
+  fellBack = true;
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'interrupt' }));   // stop the provider's retries / any late reply
+  askLuna(lastAsk, reason);
+  return true;
+}
+window.addEventListener('message', ev => {
+  if (ev.source !== window.parent) return;
+  const d = ev.data; if (!d || d.source !== 'luna') return;
+  if (d.type === 'mode') { lunaMode = d.mode === 'phone' || d.mode === 'auto' ? d.mode : 'off'; log('Luna brain mode: ' + lunaMode); }
+  else if (d.type === 'speak' && d.turn === lunaTurn && Array.isArray(d.sentences)) { for (const t of d.sentences) if (typeof t === 'string' && t.trim()) lunaQ.push(t.trim()); lunaPump(); }
+  else if (d.type === 'failed') { log('Phone model failed: ' + (d.message || 'unknown error')); }
+});
+$('interrupt').addEventListener('click', () => { lunaQ.length = 0; lunaBusy = false; clearTimeout(lunaTimer); toLuna({ type: 'cancel' }); });
 function sendText(kind) {
   const t = $('txt').value.trim(); if (!t || !ws || ws.readyState !== 1) return;
-  $('txt').value = ''; $('m_voice').textContent = '…'; awaitSpeech = true; sentAt = performance.now(); ws.send(JSON.stringify({ type: kind, text: t }));
+  $('txt').value = ''; $('m_voice').textContent = '…';
+  if (kind === 'say' && inLuna && lunaMode === 'phone') {   // phone model only: the server brain is not used
+    addTranscript({ role: 'user', text: t, final: true }); lastAsk = t; fellBack = true; askLuna(t, 'phone model selected'); return;
+  }
+  if (kind === 'say') { lastAsk = t; fellBack = false; }
+  awaitSpeech = true; sentAt = performance.now(); ws.send(JSON.stringify({ type: kind, text: t }));
 }
 $('say').onclick = () => sendText('say'); $('speak').onclick = () => sendText('speak');
 $('txt').onkeydown = e => { if (e.key === 'Enter') sendText(caps.brain ? 'say' : 'speak'); };
